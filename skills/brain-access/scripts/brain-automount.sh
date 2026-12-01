@@ -210,7 +210,7 @@ wanted = (
     "AWS_SECRET_ACCESS_KEY",
     "AWS_ENDPOINT_URL_S3",
     "AWS_REGION",
-    "BUCKET_NAME",
+    "BRAIN_BUCKET",
 )
 for key in wanted:
     if key in fields and fields[key] != "":
@@ -227,9 +227,8 @@ load_credentials() {
     if [[ -z "$OP_VAULT" || -z "$OP_ITEM" ]]; then
       die "$EXIT_CREDS" "OP_SERVICE_ACCOUNT_TOKEN is set; also set BRAIN_OP_VAULT and BRAIN_OP_ITEM. 1Password mode does not fall back to AWS_* environment variables."
     fi
-    # Do not mix ambient AWS_* / BUCKET_NAME with 1Password fields. BRAIN_BUCKET
-    # remains the supported explicit bucket override.
-    unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 AWS_REGION BUCKET_NAME
+    # Do not mix ambient AWS_* / BRAIN_BUCKET with 1Password fields.
+    unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 AWS_REGION BRAIN_BUCKET
     ensure_op
     op_conf="${OP_CONFIG_DIR:-$HOME/.config/op}"
     if [[ -d "$op_conf" ]]; then
@@ -254,11 +253,9 @@ load_credentials() {
     : "${AWS_SECRET_ACCESS_KEY:=}"
     : "${AWS_ENDPOINT_URL_S3:=https://t3.storage.dev}"
     : "${AWS_REGION:=auto}"
-    if [[ -z "$BRAIN_BUCKET" ]]; then
-      BRAIN_BUCKET="${BUCKET_NAME:-}"
-    fi
+    : "${BRAIN_BUCKET:=}"
     if [[ -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" || -z "$BRAIN_BUCKET" ]]; then
-      die "$EXIT_CREDS" "1Password item is missing AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, or BUCKET_NAME (or set BRAIN_BUCKET)"
+      die "$EXIT_CREDS" "1Password item is missing AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, or BRAIN_BUCKET"
     fi
     return 0
   fi
@@ -269,7 +266,7 @@ load_credentials() {
     return 0
   fi
 
-  die "$EXIT_CREDS" "no credentials. Set OP_SERVICE_ACCOUNT_TOKEN, BRAIN_OP_VAULT, and BRAIN_OP_ITEM (1Password item fields AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, BUCKET_NAME) or set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and BRAIN_BUCKET."
+  die "$EXIT_CREDS" "no credentials. Set OP_SERVICE_ACCOUNT_TOKEN, BRAIN_OP_VAULT, and BRAIN_OP_ITEM (1Password item fields AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, BRAIN_BUCKET) or set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and BRAIN_BUCKET."
 }
 
 tfs_bin_ok() {

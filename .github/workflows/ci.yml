@@ -174,7 +174,11 @@ jobs:
           set -e
           test "$code" = "2"
 
-          grep -q 'unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 AWS_REGION BUCKET_NAME' \
+          grep -q 'unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 AWS_REGION BRAIN_BUCKET' \
             "$SCRIPT_DIR/brain-automount.sh"
+          if grep -q 'BUCKET_NAME' "$SCRIPT_DIR/brain-automount.sh"; then
+            echo "brain-automount.sh must not mention BUCKET_NAME" >&2
+            exit 1
+          fi
 
           echo "install.sh idempotency, hook, and exit-2 checks ok"

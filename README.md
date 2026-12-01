@@ -5,6 +5,23 @@ greppable `/workspace/brain` directory using [TigrisFS](https://github.com/tigri
 Linux AI agents (Grok Bot, Cursor cloud agents, and similar) can keep markdown
 notes and tools in object storage that survives ephemeral computer resets.
 
+## Why a mounted folder?
+
+A Tigris bucket as a plain folder beats Google Drive, Notion, vector DBs, and
+custom APIs for AI agents:
+
+- **Same files, many machines.** Multiple bots on different computers —
+  including shared team bots on different users' machines — all see the same
+  persistent files.
+- **Tools they already know.** Agents use `ls`, `grep`, `cat`, and `sed`
+  instead of custom APIs or connectors.
+- **Cheap edits and reads.** Grep or append a single line without downloading
+  and re-uploading whole files through the context window.
+- **No extra stack.** No vector DB, no embeddings, no schema — just plain
+  Markdown and text files.
+
+Full write-up: [This is how I built a greppable shared brain for Grok bots](https://x.com/diegomarino/status/2124169530117181527).
+
 ## How it works
 
 1. The `brain-access` skill tells the agent to check `/proc/mounts` and
@@ -67,34 +84,32 @@ BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
 
 ## Configuration
 
-If `OP_SERVICE_ACCOUNT_TOKEN` is set, 1Password mode is used and ambient
-`AWS_*` / `BUCKET_NAME` env vars are cleared (no fallback). `BRAIN_BUCKET` is
-still an explicit bucket override. In that mode `BRAIN_OP_VAULT` and
-`BRAIN_OP_ITEM` are required (no defaults). Direct AWS env vars are used only
-when the token is unset.
+Pick **one** of two modes. If `OP_SERVICE_ACCOUNT_TOKEN` is set, Option A
+wins and direct `AWS_*` / `BRAIN_BUCKET` env vars are ignored.
 
-### 1Password mode (recommended)
+### Option A: 1Password (recommended)
+
+**(1) Environment variables on the bot/machine:**
 
 ```bash
 export OP_SERVICE_ACCOUNT_TOKEN=...   # required
 export BRAIN_OP_VAULT=your-vault      # required (no default)
 export BRAIN_OP_ITEM=your-item        # required (no default)
-export BRAIN_BUCKET=                  # optional; otherwise field BUCKET_NAME
 ```
 
-The 1Password item must contain fields:
+**(2) Fields inside that 1Password item:**
 
 | Field | Required |
 | --- | --- |
 | `AWS_ACCESS_KEY_ID` | yes |
 | `AWS_SECRET_ACCESS_KEY` | yes |
+| `BRAIN_BUCKET` | yes |
 | `AWS_ENDPOINT_URL_S3` | no (default `https://t3.storage.dev`) |
 | `AWS_REGION` | no (default `auto`) |
-| `BUCKET_NAME` | yes unless `BRAIN_BUCKET` is set |
 
-### Direct environment-variable mode
+### Option B: Direct environment variables (no 1Password)
 
-Skip 1Password when `OP_SERVICE_ACCOUNT_TOKEN` is unset:
+Leave `OP_SERVICE_ACCOUNT_TOKEN` unset. Set credentials on the bot/machine:
 
 ```bash
 export AWS_ACCESS_KEY_ID=...
@@ -109,7 +124,7 @@ export AWS_REGION=auto                              # optional
 | Variable | Default | Role |
 | --- | --- | --- |
 | `BRAIN_MOUNTPOINT` | `/workspace/brain` | FUSE mount point |
-| `BRAIN_BUCKET` | empty | Bucket name; in 1Password mode falls back to item field `BUCKET_NAME` |
+| `BRAIN_BUCKET` | empty | Bucket name (Option B env, or Option A 1Password item field) |
 | `BRAIN_OP_VAULT` | empty (required in 1Password mode) | 1Password vault name |
 | `BRAIN_OP_ITEM` | empty (required in 1Password mode) | 1Password item name |
 | `BRAIN_CACHE_DIR` | `${XDG_CACHE_HOME:-$HOME/.cache}/brain-automount` | Lock file and tigrisfs logs |
