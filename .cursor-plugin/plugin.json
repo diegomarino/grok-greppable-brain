@@ -1,0 +1,20 @@
+{
+  "name": "grok-greppable-brain",
+  "version": "1.0.0",
+  "description": "Mount a Tigris S3 bucket as a persistent, greppable /workspace/brain across ephemeral agent computers.",
+  "author": {
+    "name": "Diego Mariño"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/diegomarino/grok-greppable-brain",
+  "keywords": [
+    "tigris",
+    "tigrisfs",
+    "s3",
+    "brain",
+    "memory",
+    "markdown",
+    "1password",
+    "fuse"
+  ]
+}

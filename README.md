@@ -1,0 +1,143 @@
+# grok-greppable-brain
+
+A Cursor / Grok Build plugin that mounts a Tigris S3 bucket as a persistent,
+greppable `/workspace/brain` directory using [TigrisFS](https://github.com/tigrisdata/tigrisfs).
+Linux AI agents (Grok Bot, Cursor cloud agents, and similar) can keep markdown
+notes and tools in object storage that survives ephemeral computer resets.
+
+## How it works
+
+1. The `brain-access` skill tells the agent to check `/proc/mounts` and
+   `ls /workspace/brain` before using the directory.
+2. `scripts/install.sh` installs `brain-automount.sh` under
+   `~/.local/share/brain-access/` and prepends an idempotent block to
+   `~/.bashrc` so later shells remount quietly.
+3. `brain-automount.sh` verifies FUSE, loads credentials (1Password or
+   environment variables), installs a pinned `tigrisfs` binary, and mounts the
+   bucket at `/workspace/brain`.
+
+Credentials are passed to `tigrisfs` only through environment variables, never
+argv and never files on disk.
+
+## Prerequisites
+
+- Linux with FUSE (`/dev/fuse` read-write, `fusermount3` or `fusermount`)
+- A Tigris (or S3-compatible) bucket and access key
+- Network access to GitHub releases (tigrisfs) and, in 1Password mode, to
+  1Password and the `op` CLI download CDN
+- Optional: `user_allow_other` in `/etc/fuse.conf` if other users must see the
+  mount
+
+A FUSE mount requires a shell. Slack and other shell-less surfaces cannot mount
+the bucket; pair those with a read-only MCP server if you need access there.
+
+## Install as a plugin
+
+### Cursor
+
+1. Add this repository as a plugin (local path, GitHub, or the Cursor plugin
+   marketplace once published).
+2. Relies on default discovery: `skills/` — no `mcp.json` is required.
+3. Give the agent the `brain-access` skill (or let it match on `/workspace/brain`).
+
+### Grok Build
+
+Ship this repo as a plugin the bot can load. The skill and scripts travel with
+the plugin; the agent should run `skills/brain-access/scripts/install.sh` on
+each new computer, then `brain-automount.sh`.
+
+Manual install without a plugin loader:
+
+```bash
+bash skills/brain-access/scripts/install.sh
+BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
+```
+
+## Configuration
+
+### 1Password mode (recommended)
+
+Set a service-account token and, if needed, override vault/item names:
+
+```bash
+export OP_SERVICE_ACCOUNT_TOKEN=...   # required
+export BRAIN_OP_VAULT=Agents          # optional, default Agents
+export BRAIN_OP_ITEM=tigris           # optional, default tigris
+export BRAIN_BUCKET=                  # optional; otherwise field BUCKET_NAME
+```
+
+The 1Password item must contain fields:
+
+| Field | Required |
+| --- | --- |
+| `AWS_ACCESS_KEY_ID` | yes |
+| `AWS_SECRET_ACCESS_KEY` | yes |
+| `AWS_ENDPOINT_URL_S3` | no (default `https://t3.storage.dev`) |
+| `AWS_REGION` | no (default `auto`) |
+| `BUCKET_NAME` | yes unless `BRAIN_BUCKET` is set |
+
+### Direct environment-variable mode
+
+Skip 1Password when `OP_SERVICE_ACCOUNT_TOKEN` is unset:
+
+```bash
+export AWS_ACCESS_KEY_ID=...
+export AWS_SECRET_ACCESS_KEY=...
+export BRAIN_BUCKET=your-bucket-name
+export AWS_ENDPOINT_URL_S3=https://t3.storage.dev   # optional
+export AWS_REGION=auto                              # optional
+```
+
+## Environment variables
+
+| Variable | Default | Role |
+| --- | --- | --- |
+| `BRAIN_MOUNTPOINT` | `/workspace/brain` | FUSE mount point |
+| `BRAIN_BUCKET` | empty | Bucket name; in 1Password mode falls back to item field `BUCKET_NAME` |
+| `BRAIN_OP_VAULT` | `Agents` | 1Password vault name |
+| `BRAIN_OP_ITEM` | `tigris` | 1Password item name |
+| `BRAIN_CACHE_DIR` | `${XDG_CACHE_HOME:-$HOME/.cache}/brain-automount` | Lock file and tigrisfs logs |
+| `BRAIN_QUIET` | `0` | `1` suppresses info logs |
+| `BRAIN_TOOLS_DIR` | `/workspace/.tools` | Pinned `tigrisfs` install prefix (`$BRAIN_TOOLS_DIR/bin/tigrisfs`) |
+| `OP_SERVICE_ACCOUNT_TOKEN` | empty | Enables 1Password mode |
+| `AWS_ACCESS_KEY_ID` | — | Access key (direct mode, or filled from 1Password) |
+| `AWS_SECRET_ACCESS_KEY` | — | Secret key (direct mode, or filled from 1Password) |
+| `AWS_ENDPOINT_URL_S3` | `https://t3.storage.dev` | S3 API endpoint |
+| `AWS_REGION` | `auto` | Region sent to tigrisfs |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Mount is healthy and read-write |
+| 2 | Credentials or 1Password missing/invalid |
+| 3 | tigrisfs download, verify, or install failed |
+| 4 | FUSE device, fusermount, or mount failed |
+| 5 | Mounted but the write/read/delete check failed |
+| 6 | Lock not acquired or mountpoint could not be prepared |
+
+## Auto-sync from the bucket
+
+If the mount contains `tools/brain-access/brain-automount.sh`, the running
+script compares that file to `~/.local/share/brain-access/brain-automount.sh`.
+When the copy in the bucket is non-empty, different, and passes `bash -n`, it
+is installed atomically (`install -m755 … .new && mv -f`). Keep the canonical
+script in the bucket if you want computers to pick up fixes without republishing
+the plugin.
+
+The `~/.bashrc` snippet prefers `/workspace/.tools/brain-automount.sh` when that
+path is executable, then the copy under `~/.local/share/brain-access/`.
+
+## Security design
+
+- No account, vault, item, or bucket identifiers are hardcoded in this repo.
+- Access keys never appear on process argv and are not written to disk.
+- `xtrace` is disabled while credentials are in memory.
+- Downloaded `tigrisfs` (v1.2.4) and `op` (v2.42.0) binaries are SHA-256
+  verified for `linux/amd64` and `linux/arm64`.
+- Info logs never print secrets. Do not `rm -rf` the mount without checking
+  `/proc/mounts` first.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

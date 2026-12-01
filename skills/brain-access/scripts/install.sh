@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Install brain-automount.sh and an idempotent ~/.bashrc hook at the top of the file.
+set -euo pipefail
+
+: "${HOME:?HOME must be set}"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC="$SCRIPT_DIR/brain-automount.sh"
+DST_DIR="$HOME/.local/share/brain-access"
+DST="$DST_DIR/brain-automount.sh"
+BASHRC="$HOME/.bashrc"
+MARKER_BEGIN="# >>> brain-access >>>"
+MARKER_END="# <<< brain-access <<<"
+
+if [[ ! -f "$SRC" ]]; then
+  printf 'brain-access install: missing %s\n' "$SRC" >&2
+  exit 1
+fi
+
+mkdir -p "$DST_DIR"
+install -m755 "$SRC" "$DST"
+
+bashrc_block() {
+  cat <<'EOF'
+# >>> brain-access >>>
+# Remount /workspace/brain (TigrisFS) before any non-interactive return guard.
+if [ -r /proc/mounts ] && ! awk '$2=="/workspace/brain" && $3 ~ /^fuse/' /proc/mounts | grep -q .; then
+  _ba_s=""
+  _ba_c="$HOME/.local/share/brain-access/brain-automount.sh"
+  if [ -x /workspace/.tools/brain-automount.sh ]; then
+    _ba_s="/workspace/.tools/brain-automount.sh"
+  elif [ -x "$_ba_c" ]; then
+    _ba_s="$_ba_c"
+  fi
+  if [ -n "$_ba_s" ]; then
+    if [ -t 0 ]; then
+      BRAIN_QUIET=1 "$_ba_s" >/dev/null 2>&1 &
+    else
+      BRAIN_QUIET=1 timeout 60 "$_ba_s" >/dev/null 2>&1 || true
+    fi
+  fi
+  unset _ba_s _ba_c
+fi
+# <<< brain-access <<<
+EOF
+}
+
+strip_block() {
+  awk -v begin="$MARKER_BEGIN" -v end="$MARKER_END" '
+    $0 == begin { skip=1; next }
+    $0 == end { skip=0; next }
+    skip { next }
+    { print }
+  '
+}
+
+tmp_body="$(mktemp)"
+tmp_out="$(mktemp)"
+cleanup() {
+  rm -f "$tmp_body" "$tmp_out"
+}
+trap cleanup EXIT
+
+if [[ -f "$BASHRC" ]]; then
+  strip_block < "$BASHRC" > "$tmp_body"
+else
+  : > "$tmp_body"
+fi
+
+{
+  bashrc_block
+  if [[ -s "$tmp_body" ]]; then
+    # Keep a blank line between the hook and the rest of bashrc.
+    printf '\n'
+    cat "$tmp_body"
+  fi
+} > "$tmp_out"
+
+mv -f "$tmp_out" "$BASHRC"
+trap - EXIT
+rm -f "$tmp_body"
+
+printf 'brain-access install: wrote %s and updated %s\n' "$DST" "$BASHRC"
