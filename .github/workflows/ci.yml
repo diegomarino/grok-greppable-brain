@@ -27,7 +27,7 @@ jobs:
               "name": "grok-greppable-brain",
               "license": "MIT",
               "repository": "https://github.com/diegomarino/grok-greppable-brain",
-              "homepage": "https://github.com/diegomarino/grok-greppable-brain",
+              "homepage": "https://diegomarino.github.io/grok-greppable-brain/",
               "logo": "assets/logo.png",
           }
           for key, value in required.items():
