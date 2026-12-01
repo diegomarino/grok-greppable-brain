@@ -26,7 +26,13 @@ bashrc_block() {
   cat <<'EOF'
 # >>> brain-access >>>
 # Remount /workspace/brain (TigrisFS) before any non-interactive return guard.
-if [ -r /proc/mounts ] && ! awk '$2=="/workspace/brain" && $3 ~ /^fuse/' /proc/mounts | grep -q .; then
+# /proc/mounts alone is not enough: a dead FUSE entry still lists while ls fails.
+_ba_ok=0
+if [ -r /proc/mounts ] && awk '$2=="/workspace/brain" && $3 ~ /^fuse/' /proc/mounts | grep -q . \
+  && timeout 5 ls /workspace/brain >/dev/null 2>&1; then
+  _ba_ok=1
+fi
+if [ "$_ba_ok" -eq 0 ]; then
   _ba_s=""
   _ba_c="$HOME/.local/share/brain-access/brain-automount.sh"
   if [ -x /workspace/.tools/brain-automount.sh ]; then
@@ -43,6 +49,7 @@ if [ -r /proc/mounts ] && ! awk '$2=="/workspace/brain" && $3 ~ /^fuse/' /proc/m
   fi
   unset _ba_s _ba_c
 fi
+unset _ba_ok
 # <<< brain-access <<<
 EOF
 }

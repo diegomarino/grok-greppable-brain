@@ -32,7 +32,13 @@ BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
 
 `install.sh` copies `brain-automount.sh` to `~/.local/share/brain-access/` and
 inserts an idempotent `# >>> brain-access >>>` block at the **top** of
-`~/.bashrc` so later interactive/non-interactive shells can remount quietly.
+`~/.bashrc`. The hook treats the mount as healthy only when `/proc/mounts`
+lists a FUSE entry **and** `timeout 5 ls /workspace/brain` succeeds, so a
+dead "Transport endpoint is not connected" mount is remounted.
+
+Set `BRAIN_ALLOW_OTHER=1` only if other local users must see the mount (also
+requires `user_allow_other` in `/etc/fuse.conf`). Do not pass `-o allow_other`
+otherwise.
 
 ## Credentials
 

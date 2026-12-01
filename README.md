@@ -25,8 +25,10 @@ argv and never files on disk.
 - A Tigris (or S3-compatible) bucket and access key
 - Network access to GitHub releases (tigrisfs) and, in 1Password mode, to
   1Password and the `op` CLI download CDN
-- Optional: `user_allow_other` in `/etc/fuse.conf` if other users must see the
-  mount
+- Optional: to let other local users see the mount, set `BRAIN_ALLOW_OTHER=1`
+  **and** have `user_allow_other` in `/etc/fuse.conf`. The fuse.conf flag only
+  permits the option; this plugin never passes `-o allow_other` unless you
+  opt in.
 
 A FUSE mount requires a shell. Slack and other shell-less surfaces cannot mount
 the bucket; pair those with a read-only MCP server if you need access there.
@@ -98,6 +100,7 @@ export AWS_REGION=auto                              # optional
 | `BRAIN_OP_ITEM` | `tigris` | 1Password item name |
 | `BRAIN_CACHE_DIR` | `${XDG_CACHE_HOME:-$HOME/.cache}/brain-automount` | Lock file and tigrisfs logs |
 | `BRAIN_QUIET` | `0` | `1` suppresses info logs |
+| `BRAIN_ALLOW_OTHER` | `0` | `1` passes FUSE `-o allow_other` when `/etc/fuse.conf` has `user_allow_other` |
 | `BRAIN_TOOLS_DIR` | `/workspace/.tools` | Pinned `tigrisfs` install prefix (`$BRAIN_TOOLS_DIR/bin/tigrisfs`) |
 | `OP_SERVICE_ACCOUNT_TOKEN` | empty | Enables 1Password mode |
 | `AWS_ACCESS_KEY_ID` | — | Access key (direct mode, or filled from 1Password) |
@@ -134,7 +137,10 @@ path is executable, then the copy under `~/.local/share/brain-access/`.
 - Access keys never appear on process argv and are not written to disk.
 - `xtrace` is disabled while credentials are in memory.
 - Downloaded `tigrisfs` (v1.2.4) and `op` (v2.42.0) binaries are SHA-256
-  verified for `linux/amd64` and `linux/arm64`.
+  verified for `linux/amd64` and `linux/arm64`. An existing `tigrisfs` is
+  reused only when `$BRAIN_TOOLS_DIR/bin/tigrisfs.pin` records this version
+  and the on-disk digest still matches.
+- `-o allow_other` is off unless `BRAIN_ALLOW_OTHER=1`.
 - Info logs never print secrets. Do not `rm -rf` the mount without checking
   `/proc/mounts` first.
 

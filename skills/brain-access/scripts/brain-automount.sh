@@ -27,6 +27,7 @@ readonly OP_SHA256_ARM64="e56c379fabafb393ce699258e484694abe464870fb41f35ce1b5c3
 : "${BRAIN_OP_VAULT:=Agents}"
 : "${BRAIN_OP_ITEM:=tigris}"
 : "${BRAIN_QUIET:=0}"
+: "${BRAIN_ALLOW_OTHER:=0}"
 : "${BRAIN_TOOLS_DIR:=/workspace/.tools}"
 : "${XDG_CACHE_HOME:=$HOME/.cache}"
 : "${BRAIN_CACHE_DIR:=$XDG_CACHE_HOME/brain-automount}"
@@ -256,10 +257,21 @@ load_credentials() {
   die "$EXIT_CREDS" "no credentials. Set OP_SERVICE_ACCOUNT_TOKEN (1Password item fields AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, BUCKET_NAME) or set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and BRAIN_BUCKET."
 }
 
+tfs_bin_ok() {
+  local pin_ver pin_hash actual
+  [[ -x "$TFS_BIN" && -f "$TFS_BIN.pin" ]] || return 1
+  read -r pin_ver pin_hash < "$TFS_BIN.pin" || return 1
+  actual="$(sha256_of "$TFS_BIN")"
+  [[ "$pin_ver" == "$TFS_VERSION" && -n "$pin_hash" && "$actual" == "$pin_hash" ]]
+}
+
 ensure_tigrisfs() {
   local arch url sha tmpdir tarball bin
-  if [[ -x "$TFS_BIN" ]]; then
+  if tfs_bin_ok; then
     return 0
+  fi
+  if [[ -e "$TFS_BIN" ]]; then
+    log "replacing tigrisfs at $TFS_BIN (pinned v${TFS_VERSION})"
   fi
   arch="$(arch_name)"
   case "$arch" in
@@ -293,8 +305,12 @@ ensure_tigrisfs() {
     rm -rf "$tmpdir"
     die "$EXIT_TFS" "failed to install tigrisfs to $TFS_BIN"
   fi
+  printf '%s %s\n' "$TFS_VERSION" "$(sha256_of "$TFS_BIN")" > "$TFS_BIN.pin" || {
+    rm -rf "$tmpdir"
+    die "$EXIT_TFS" "failed to record tigrisfs pin"
+  }
   rm -rf "$tmpdir"
-  [[ -x "$TFS_BIN" ]] || die "$EXIT_TFS" "tigrisfs is not executable at $TFS_BIN"
+  tfs_bin_ok || die "$EXIT_TFS" "tigrisfs at $TFS_BIN failed version/digest check after install"
 }
 
 check_fuse() {
@@ -311,21 +327,21 @@ check_fuse() {
   else
     die "$EXIT_FUSE" "fusermount3/fusermount not found"
   fi
-  if [[ -r /etc/fuse.conf ]] && grep -E -q '^[[:space:]]*user_allow_other\b' /etc/fuse.conf; then
-    log "fuse.conf enables user_allow_other"
-  fi
 }
 
 cleanup_dead_mount() {
-  local ls_ok=0
+  local ls_ok=0 rw_ok=0
   if timeout 5 ls "$MP" >/dev/null 2>&1; then
     ls_ok=1
   fi
-  if is_mounted && [[ "$ls_ok" -eq 1 ]]; then
+  if [[ "$ls_ok" -eq 1 ]] && rw_check; then
+    rw_ok=1
+  fi
+  if is_mounted && [[ "$ls_ok" -eq 1 && "$rw_ok" -eq 1 ]]; then
     return 0
   fi
   if is_mounted || [[ "$ls_ok" -eq 0 && -e "$MP" ]]; then
-    log "clearing stale mount at $MP"
+    log "clearing stale or read-only mount at $MP"
     if [[ -n "$FUSERMOUNT" ]]; then
       "$FUSERMOUNT" -uz "$MP" >/dev/null 2>&1 || true
     fi
@@ -355,9 +371,17 @@ backup_local_mountpoint() {
 }
 
 allow_other_args() {
-  if [[ -r /etc/fuse.conf ]] && grep -E -q '^[[:space:]]*user_allow_other\b' /etc/fuse.conf; then
-    printf '%s\n' -o allow_other
+  # user_allow_other in fuse.conf only permits the option; do not treat it as
+  # consent to expose the bucket. Require BRAIN_ALLOW_OTHER=1.
+  if [[ "$BRAIN_ALLOW_OTHER" != "1" ]]; then
+    return 0
   fi
+  if [[ -r /etc/fuse.conf ]] && grep -E -q '^[[:space:]]*user_allow_other\b' /etc/fuse.conf; then
+    log "BRAIN_ALLOW_OTHER=1: passing -o allow_other"
+    printf '%s\n' -o allow_other
+    return 0
+  fi
+  err "BRAIN_ALLOW_OTHER=1 but /etc/fuse.conf does not set user_allow_other; mounting without allow_other"
 }
 
 start_mount() {
