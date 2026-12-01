@@ -1,0 +1,180 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Validate plugin.json
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          path = Path(".cursor-plugin/plugin.json")
+          data = json.loads(path.read_text(encoding="utf-8"))
+          required = {
+              "name": "grok-greppable-brain",
+              "license": "MIT",
+              "repository": "https://github.com/diegomarino/grok-greppable-brain",
+              "homepage": "https://github.com/diegomarino/grok-greppable-brain",
+              "logo": "assets/logo.png",
+          }
+          for key, value in required.items():
+              if data.get(key) != value:
+                  raise SystemExit(f"{path}: expected {key}={value!r}, got {data.get(key)!r}")
+          semver = re.compile(
+              r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+              r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
+          )
+          version = data.get("version")
+          if not isinstance(version, str) or not semver.fullmatch(version):
+              raise SystemExit(f"{path}: version must be valid semver, got {version!r}")
+          logo = Path(data["logo"])
+          if not logo.is_file():
+              raise SystemExit(f"{path}: logo file missing: {logo}")
+          if not data.get("description"):
+              raise SystemExit(f"{path}: description is required")
+          author = data.get("author")
+          if not isinstance(author, dict) or not author.get("name"):
+              raise SystemExit(f"{path}: author.name is required")
+          keywords = data.get("keywords")
+          if not isinstance(keywords, list) or not keywords:
+              raise SystemExit(f"{path}: keywords must be a non-empty list")
+          print("plugin.json ok")
+          PY
+
+      - name: Validate SKILL.md frontmatter
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("skills/brain-access/SKILL.md")
+          text = path.read_text(encoding="utf-8")
+          if not text.startswith("---"):
+              raise SystemExit(f"{path}: missing YAML frontmatter")
+          parts = text.split("---", 2)
+          if len(parts) < 3:
+              raise SystemExit(f"{path}: unterminated YAML frontmatter")
+          fm = parts[1]
+          if "name:" not in fm or "description:" not in fm:
+              raise SystemExit(f"{path}: frontmatter must include name and description")
+          if "brain-access" not in fm:
+              raise SystemExit(f"{path}: frontmatter name must be brain-access")
+          print("SKILL.md frontmatter ok")
+          PY
+
+      - name: Syntax-check and shellcheck scripts
+        run: |
+          shopt -s nullglob
+          scripts=(skills/brain-access/scripts/*.sh)
+          if [[ ${#scripts[@]} -eq 0 ]]; then
+            echo "no scripts found" >&2
+            exit 1
+          fi
+          for s in "${scripts[@]}"; do
+            bash -n "$s"
+            shellcheck "$s"
+          done
+
+      - name: Test install.sh idempotency, hook, and automount exit 2
+        run: |
+          set -euo pipefail
+          SCRIPT_DIR="$PWD/skills/brain-access/scripts"
+          WORK="$(mktemp -d)"
+          export HOME="$WORK/home"
+          mkdir -p "$HOME"
+          echo '# existing bashrc' > "$HOME/.bashrc"
+
+          bash "$SCRIPT_DIR/install.sh"
+          bash "$SCRIPT_DIR/install.sh"
+
+          dst="$HOME/.local/share/brain-access/brain-automount.sh"
+          test -x "$dst"
+          test -f "$HOME/.bashrc"
+
+          begins="$(grep -c '# >>> brain-access >>>' "$HOME/.bashrc")"
+          ends="$(grep -c '# <<< brain-access <<<' "$HOME/.bashrc")"
+          test "$begins" = "1"
+          test "$ends" = "1"
+
+          first="$(head -n 1 "$HOME/.bashrc")"
+          test "$first" = "# >>> brain-access >>>"
+          grep -qx '# existing bashrc' "$HOME/.bashrc"
+          grep -q '\${BRAIN_MOUNTPOINT:-/workspace/brain}' "$HOME/.bashrc"
+          grep -q 'timeout 5 ls "$_ba_mp"' "$HOME/.bashrc"
+          if grep -q '/workspace/.tools' "$HOME/.bashrc"; then
+            echo "installed hook must not reference /workspace/.tools" >&2
+            exit 1
+          fi
+          grep -q 'HOME/.local/share/brain-access/brain-automount.sh' "$HOME/.bashrc"
+
+          # Re-runs on a non-empty bashrc must not grow the file.
+          lines1="$(wc -l < "$HOME/.bashrc")"
+          bash "$SCRIPT_DIR/install.sh"
+          lines2="$(wc -l < "$HOME/.bashrc")"
+          test "$lines1" = "$lines2"
+
+          # Symlink ~/.bashrc must stay a symlink; target mode is preserved.
+          WORK2="$(mktemp -d)"
+          export HOME="$WORK2/home"
+          mkdir -p "$HOME" "$WORK2/dotfiles"
+          real="$WORK2/dotfiles/bashrc"
+          printf '%s\n' '# symlink target' > "$real"
+          chmod 644 "$real"
+          ln -s "$real" "$HOME/.bashrc"
+          bash "$SCRIPT_DIR/install.sh"
+          test -L "$HOME/.bashrc"
+          test "$(readlink "$HOME/.bashrc")" = "$real"
+          test "$(stat -c %a "$real")" = "644"
+          grep -qx '# symlink target' "$real"
+          first="$(head -n 1 "$HOME/.bashrc")"
+          test "$first" = "# >>> brain-access >>>"
+          if grep -q '/workspace/.tools' "$HOME/.bashrc"; then
+            echo "symlink hook must not reference /workspace/.tools" >&2
+            exit 1
+          fi
+          grep -q '\${BRAIN_MOUNTPOINT:-/workspace/brain}' "$HOME/.bashrc"
+
+          set +e
+          env -i \
+            HOME="$HOME" \
+            PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+            BRAIN_QUIET=1 \
+            BRAIN_CACHE_DIR="$WORK/cache" \
+            BRAIN_TOOLS_DIR="$WORK/tools" \
+            BRAIN_MOUNTPOINT="$WORK/mnt" \
+            bash "$SCRIPT_DIR/brain-automount.sh"
+          code=$?
+          set -e
+          test "$code" = "2"
+
+          # Token without vault/item must fail (no private defaults).
+          set +e
+          env -i \
+            HOME="$HOME" \
+            PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+            BRAIN_QUIET=1 \
+            BRAIN_CACHE_DIR="$WORK/cache2" \
+            BRAIN_TOOLS_DIR="$WORK/tools" \
+            BRAIN_MOUNTPOINT="$WORK/mnt2" \
+            OP_SERVICE_ACCOUNT_TOKEN="dummy" \
+            bash "$SCRIPT_DIR/brain-automount.sh"
+          code=$?
+          set -e
+          test "$code" = "2"
+
+          grep -q 'unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 AWS_REGION BUCKET_NAME' \
+            "$SCRIPT_DIR/brain-automount.sh"
+
+          echo "install.sh idempotency, hook, and exit-2 checks ok"

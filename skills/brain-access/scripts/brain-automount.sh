@@ -1,0 +1,503 @@
+#!/usr/bin/env bash
+# Mount a Tigris S3 bucket at /workspace/brain using tigrisfs.
+# Credentials travel only via environment variables (never argv, never disk).
+set -u
+set -o pipefail
+
+umask 077
+
+readonly EXIT_OK=0
+readonly EXIT_CREDS=2
+readonly EXIT_TFS=3
+readonly EXIT_FUSE=4
+readonly EXIT_RW=5
+readonly EXIT_OTHER=6
+
+readonly TFS_VERSION="1.2.4"
+readonly TFS_SHA256_AMD64="94e5e73df98186c87aec9e8bb1338fdbc92915f00f98cd3508f8f2f40764159a"
+readonly TFS_SHA256_ARM64="14c07933aa7fa6916c9ee2eff7dcbce03208c90b524df868e8a16ecfd6ad61b8"
+
+readonly OP_VERSION="2.42.0"
+readonly OP_SHA256_AMD64="261fe3844a43e7e83a3d85e8a9f36411729436a1d3add1dc7dd46cbbceebe9e5"
+readonly OP_SHA256_ARM64="e56c379fabafb393ce699258e484694abe464870fb41f35ce1b5c3f17868ba61"
+
+: "${HOME:?HOME must be set}"
+: "${BRAIN_MOUNTPOINT:=/workspace/brain}"
+: "${BRAIN_BUCKET:=}"
+: "${BRAIN_OP_VAULT:=}"
+: "${BRAIN_OP_ITEM:=}"
+: "${BRAIN_QUIET:=0}"
+: "${BRAIN_ALLOW_OTHER:=0}"
+: "${BRAIN_TOOLS_DIR:=/workspace/.tools}"
+: "${XDG_CACHE_HOME:=$HOME/.cache}"
+: "${BRAIN_CACHE_DIR:=$XDG_CACHE_HOME/brain-automount}"
+
+MP="$BRAIN_MOUNTPOINT"
+TOOLS="$BRAIN_TOOLS_DIR"
+STATE="$BRAIN_CACHE_DIR"
+OP_VAULT="$BRAIN_OP_VAULT"
+OP_ITEM="$BRAIN_OP_ITEM"
+TFS_BIN="$TOOLS/bin/tigrisfs"
+OP_BIN="$HOME/.local/bin/op"
+FUSERMOUNT=""
+
+log() {
+  if [[ "${BRAIN_QUIET}" != "1" ]]; then
+    printf 'brain-automount: %s\n' "$*" >&2
+  fi
+}
+
+err() {
+  printf 'brain-automount: %s\n' "$*" >&2
+}
+
+die() {
+  local code="$1"
+  shift
+  err "$*"
+  exit "$code"
+}
+
+is_mounted() {
+  awk -v mp="$MP" '$2==mp && $3 ~ /^fuse/' /proc/mounts | grep -q .
+}
+
+rw_check() {
+  local f
+  f="$MP/.brain-automount-rw-$$-$RANDOM"
+  # Intentional single quotes: expand $1 inside the timed shell, not here.
+  # shellcheck disable=SC2016
+  timeout 30 bash -c '
+    set -euo pipefail
+    f="$1"
+    printf "ok\n" > "$f"
+    test "$(cat "$f")" = "ok"
+    rm -f "$f"
+  ' bash "$f"
+}
+
+fast_path() {
+  is_mounted || return 1
+  timeout 10 ls "$MP" >/dev/null 2>&1 || return 1
+  rw_check || return 1
+  return 0
+}
+
+arch_name() {
+  case "$(uname -m)" in
+    x86_64) printf '%s\n' amd64 ;;
+    aarch64|arm64) printf '%s\n' arm64 ;;
+    *) die "$EXIT_OTHER" "unsupported architecture: $(uname -m) (need x86_64 or aarch64)" ;;
+  esac
+}
+
+sha256_of() {
+  sha256sum "$1" | awk '{print $1}'
+}
+
+verify_sha256() {
+  local file="$1" expected="$2" actual
+  actual="$(sha256_of "$file")"
+  if [[ "$actual" != "$expected" ]]; then
+    err "SHA256 mismatch for $(basename "$file")"
+    err "  expected $expected"
+    err "  actual   $actual"
+    return 1
+  fi
+}
+
+extract_zip() {
+  local zip="$1" dest="$2"
+  mkdir -p "$dest"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -qo "$zip" -d "$dest"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 - "$zip" "$dest" <<'PY'
+import sys, zipfile
+zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
+PY
+  else
+    return 1
+  fi
+}
+
+op_version_string() {
+  local bin="$1"
+  "$bin" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1
+}
+
+op_bin_ok() {
+  local pin_ver pin_hash actual
+  [[ -x "$OP_BIN" && -f "$OP_BIN.pin" ]] || return 1
+  read -r pin_ver pin_hash < "$OP_BIN.pin" || return 1
+  actual="$(sha256_of "$OP_BIN")"
+  [[ "$pin_ver" == "$OP_VERSION" && -n "$pin_hash" && "$actual" == "$pin_hash" ]]
+}
+
+op_path_ok() {
+  local found ver
+  found="$(command -v op 2>/dev/null || true)"
+  [[ -n "$found" && -x "$found" ]] || return 1
+  ver="$(op_version_string "$found")"
+  [[ "$ver" == "$OP_VERSION" ]]
+}
+
+ensure_op() {
+  local arch url sha tmpdir zip bin
+  export PATH="$HOME/.local/bin:${PATH}"
+  if op_bin_ok; then
+    return 0
+  fi
+  if op_path_ok; then
+    return 0
+  fi
+  arch="$(arch_name)"
+  case "$arch" in
+    amd64) sha="$OP_SHA256_AMD64" ;;
+    arm64) sha="$OP_SHA256_ARM64" ;;
+  esac
+  url="https://cache.agilebits.com/dist/1P/op2/pkg/v${OP_VERSION}/op_linux_${arch}_v${OP_VERSION}.zip"
+  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/brain-op.XXXXXX")"
+  zip="$tmpdir/op.zip"
+  log "installing 1Password CLI v${OP_VERSION} (${arch})"
+  if ! curl -fsSL --retry 3 --retry-delay 1 -o "$zip" "$url"; then
+    rm -rf "$tmpdir"
+    die "$EXIT_CREDS" "failed to download 1Password CLI from $url"
+  fi
+  if ! verify_sha256 "$zip" "$sha"; then
+    rm -rf "$tmpdir"
+    die "$EXIT_CREDS" "refusing to install 1Password CLI (checksum failed)"
+  fi
+  if ! extract_zip "$zip" "$tmpdir/out"; then
+    rm -rf "$tmpdir"
+    die "$EXIT_CREDS" "failed to unpack 1Password CLI zip (need unzip or python3)"
+  fi
+  bin="$(find "$tmpdir/out" -type f -name op -print -quit)"
+  if [[ -z "$bin" ]]; then
+    rm -rf "$tmpdir"
+    die "$EXIT_CREDS" "1Password CLI zip did not contain an op binary"
+  fi
+  mkdir -p "$HOME/.local/bin"
+  if ! install -m755 "$bin" "$OP_BIN"; then
+    rm -rf "$tmpdir"
+    die "$EXIT_CREDS" "failed to install 1Password CLI to $OP_BIN"
+  fi
+  printf '%s %s\n' "$OP_VERSION" "$(sha256_of "$OP_BIN")" > "$OP_BIN.pin" || {
+    rm -rf "$tmpdir"
+    die "$EXIT_CREDS" "failed to record 1Password CLI pin"
+  }
+  rm -rf "$tmpdir"
+  op_bin_ok || die "$EXIT_CREDS" "op at $OP_BIN failed version/digest check after install"
+}
+
+load_fields_from_op_json() {
+  python3 -c '
+import json, shlex, sys
+
+data = json.load(sys.stdin)
+fields = {}
+for f in data.get("fields") or []:
+    key = f.get("label") or f.get("id") or ""
+    if not key:
+        continue
+    val = f.get("value")
+    if val is None:
+        continue
+    fields[key] = str(val)
+
+wanted = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_ENDPOINT_URL_S3",
+    "AWS_REGION",
+    "BUCKET_NAME",
+)
+for key in wanted:
+    if key in fields and fields[key] != "":
+        print("export {}={}".format(key, shlex.quote(fields[key])))
+'
+}
+
+load_credentials() {
+  local item_json eval_out op_conf
+  # Never leak credentials through bash -x.
+  set +x
+
+  if [[ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]]; then
+    if [[ -z "$OP_VAULT" || -z "$OP_ITEM" ]]; then
+      die "$EXIT_CREDS" "OP_SERVICE_ACCOUNT_TOKEN is set; also set BRAIN_OP_VAULT and BRAIN_OP_ITEM. 1Password mode does not fall back to AWS_* environment variables."
+    fi
+    # Do not mix ambient AWS_* / BUCKET_NAME with 1Password fields. BRAIN_BUCKET
+    # remains the supported explicit bucket override.
+    unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 AWS_REGION BUCKET_NAME
+    ensure_op
+    op_conf="${OP_CONFIG_DIR:-$HOME/.config/op}"
+    if [[ -d "$op_conf" ]]; then
+      chmod 700 "$op_conf" || true
+    fi
+    if ! timeout 30 op whoami >/dev/null 2>&1; then
+      die "$EXIT_CREDS" "1Password CLI failed (op whoami). Check OP_SERVICE_ACCOUNT_TOKEN."
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+      die "$EXIT_CREDS" "python3 is required to parse 1Password item JSON"
+    fi
+    if ! item_json="$(timeout 90 op item get "$OP_ITEM" --vault "$OP_VAULT" --format json)"; then
+      die "$EXIT_CREDS" "failed to read 1Password item '$OP_ITEM' in vault '$OP_VAULT'"
+    fi
+    if ! eval_out="$(printf '%s' "$item_json" | load_fields_from_op_json)"; then
+      die "$EXIT_CREDS" "failed to parse 1Password item JSON"
+    fi
+    item_json=""
+    eval "$eval_out"
+    eval_out=""
+    : "${AWS_ACCESS_KEY_ID:=}"
+    : "${AWS_SECRET_ACCESS_KEY:=}"
+    : "${AWS_ENDPOINT_URL_S3:=https://t3.storage.dev}"
+    : "${AWS_REGION:=auto}"
+    if [[ -z "$BRAIN_BUCKET" ]]; then
+      BRAIN_BUCKET="${BUCKET_NAME:-}"
+    fi
+    if [[ -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" || -z "$BRAIN_BUCKET" ]]; then
+      die "$EXIT_CREDS" "1Password item is missing AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, or BUCKET_NAME (or set BRAIN_BUCKET)"
+    fi
+    return 0
+  fi
+
+  if [[ -n "${AWS_ACCESS_KEY_ID:-}" && -n "${AWS_SECRET_ACCESS_KEY:-}" && -n "${BRAIN_BUCKET:-}" ]]; then
+    : "${AWS_ENDPOINT_URL_S3:=https://t3.storage.dev}"
+    : "${AWS_REGION:=auto}"
+    return 0
+  fi
+
+  die "$EXIT_CREDS" "no credentials. Set OP_SERVICE_ACCOUNT_TOKEN, BRAIN_OP_VAULT, and BRAIN_OP_ITEM (1Password item fields AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, BUCKET_NAME) or set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and BRAIN_BUCKET."
+}
+
+tfs_bin_ok() {
+  local pin_ver pin_hash actual
+  [[ -x "$TFS_BIN" && -f "$TFS_BIN.pin" ]] || return 1
+  read -r pin_ver pin_hash < "$TFS_BIN.pin" || return 1
+  actual="$(sha256_of "$TFS_BIN")"
+  [[ "$pin_ver" == "$TFS_VERSION" && -n "$pin_hash" && "$actual" == "$pin_hash" ]]
+}
+
+ensure_tigrisfs() {
+  local arch url sha tmpdir tarball bin
+  if tfs_bin_ok; then
+    return 0
+  fi
+  if [[ -e "$TFS_BIN" ]]; then
+    log "replacing tigrisfs at $TFS_BIN (pinned v${TFS_VERSION})"
+  fi
+  arch="$(arch_name)"
+  case "$arch" in
+    amd64) sha="$TFS_SHA256_AMD64" ;;
+    arm64) sha="$TFS_SHA256_ARM64" ;;
+  esac
+  url="https://github.com/tigrisdata/tigrisfs/releases/download/v${TFS_VERSION}/tigrisfs_${TFS_VERSION}_linux_${arch}.tar.gz"
+  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/brain-tfs.XXXXXX")"
+  tarball="$tmpdir/tigrisfs.tar.gz"
+  log "installing tigrisfs v${TFS_VERSION} (${arch}) to $TFS_BIN"
+  if ! curl -fsSL --retry 3 --retry-delay 1 -o "$tarball" "$url"; then
+    rm -rf "$tmpdir"
+    die "$EXIT_TFS" "failed to download tigrisfs from $url"
+  fi
+  if ! verify_sha256 "$tarball" "$sha"; then
+    rm -rf "$tmpdir"
+    die "$EXIT_TFS" "refusing to install tigrisfs (checksum failed)"
+  fi
+  mkdir -p "$tmpdir/out"
+  if ! tar -xzf "$tarball" -C "$tmpdir/out"; then
+    rm -rf "$tmpdir"
+    die "$EXIT_TFS" "failed to extract tigrisfs tarball"
+  fi
+  bin="$(find "$tmpdir/out" -type f -name tigrisfs -print -quit)"
+  if [[ -z "$bin" ]]; then
+    rm -rf "$tmpdir"
+    die "$EXIT_TFS" "tigrisfs tarball did not contain a tigrisfs binary"
+  fi
+  mkdir -p "$(dirname "$TFS_BIN")"
+  if ! install -m755 "$bin" "$TFS_BIN"; then
+    rm -rf "$tmpdir"
+    die "$EXIT_TFS" "failed to install tigrisfs to $TFS_BIN"
+  fi
+  printf '%s %s\n' "$TFS_VERSION" "$(sha256_of "$TFS_BIN")" > "$TFS_BIN.pin" || {
+    rm -rf "$tmpdir"
+    die "$EXIT_TFS" "failed to record tigrisfs pin"
+  }
+  rm -rf "$tmpdir"
+  tfs_bin_ok || die "$EXIT_TFS" "tigrisfs at $TFS_BIN failed version/digest check after install"
+}
+
+check_fuse() {
+  if [[ ! -e /dev/fuse ]]; then
+    die "$EXIT_FUSE" "/dev/fuse is missing; FUSE is not available on this host"
+  fi
+  if [[ ! -r /dev/fuse || ! -w /dev/fuse ]]; then
+    die "$EXIT_FUSE" "/dev/fuse is not read-write for this user"
+  fi
+  if command -v fusermount3 >/dev/null 2>&1; then
+    FUSERMOUNT="fusermount3"
+  elif command -v fusermount >/dev/null 2>&1; then
+    FUSERMOUNT="fusermount"
+  else
+    die "$EXIT_FUSE" "fusermount3/fusermount not found"
+  fi
+}
+
+cleanup_dead_mount() {
+  local ls_ok=0 rw_ok=0
+  if ! is_mounted; then
+    return 0
+  fi
+  if timeout 5 ls "$MP" >/dev/null 2>&1; then
+    ls_ok=1
+  fi
+  if [[ "$ls_ok" -eq 1 ]] && rw_check; then
+    rw_ok=1
+  fi
+  if [[ "$ls_ok" -eq 1 && "$rw_ok" -eq 1 ]]; then
+    return 0
+  fi
+  log "clearing stale or read-only mount at $MP"
+  if [[ -n "$FUSERMOUNT" ]]; then
+    "$FUSERMOUNT" -uz "$MP" >/dev/null 2>&1 || true
+  fi
+  sudo -n umount -l "$MP" >/dev/null 2>&1 || true
+  if is_mounted; then
+    die "$EXIT_OTHER" "could not unmount stale $MP"
+  fi
+}
+
+prepare_mountpoint() {
+  if [[ -e "$MP" ]] && [[ ! -d "$MP" ]]; then
+    die "$EXIT_OTHER" "$MP exists and is not a directory"
+  fi
+  if [[ -d "$MP" ]] && ! is_mounted; then
+    if [[ -n "$(ls -A "$MP" 2>/dev/null || true)" ]]; then
+      die "$EXIT_OTHER" "$MP exists, is not a FUSE mount, and is not empty; refuse to mount over it"
+    fi
+  fi
+  mkdir -p "$MP" || die "$EXIT_OTHER" "failed to create mountpoint $MP"
+  chmod 755 "$MP" || true
+}
+
+allow_other_args() {
+  # user_allow_other in fuse.conf only permits the option; do not treat it as
+  # consent to expose the bucket. Require BRAIN_ALLOW_OTHER=1.
+  if [[ "$BRAIN_ALLOW_OTHER" != "1" ]]; then
+    return 0
+  fi
+  if [[ -r /etc/fuse.conf ]] && grep -E -q '^[[:space:]]*user_allow_other\b' /etc/fuse.conf; then
+    log "BRAIN_ALLOW_OTHER=1: passing -o allow_other"
+    printf '%s\n' -o allow_other
+    return 0
+  fi
+  err "BRAIN_ALLOW_OTHER=1 but /etc/fuse.conf does not set user_allow_other; mounting without allow_other"
+}
+
+start_mount() {
+  local -a cmd extra
+  extra=()
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && extra+=("$line")
+  done < <(allow_other_args)
+
+  mkdir -p "$STATE"
+  cmd=(
+    "$TFS_BIN"
+    --endpoint "$AWS_ENDPOINT_URL_S3"
+    --region "$AWS_REGION"
+    --uid "$(id -u)"
+    --gid "$(id -g)"
+    --no-specials
+    --memory-limit 256
+    --no-log-color
+  )
+  if [[ ${#extra[@]} -gt 0 ]]; then
+    cmd+=("${extra[@]}")
+  fi
+  cmd+=(--log-file "$STATE/tigrisfs.log" --log-level warn)
+  cmd+=("$BRAIN_BUCKET" "$MP")
+
+  log "mounting bucket at $MP"
+  # Export credentials in a subshell (never pass them as argv to env).
+  # New session + closed stdio: bashrc/tool-runner exits must not hang on FDs
+  # or SIGHUP the FUSE daemon.
+  # Unset OP_SERVICE_ACCOUNT_TOKEN so the daemon environ does not hold it.
+  if ! (
+    export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 AWS_REGION
+    unset OP_SERVICE_ACCOUNT_TOKEN
+    if command -v setsid >/dev/null 2>&1; then
+      setsid "${cmd[@]}" </dev/null >/dev/null 2>&1
+    else
+      nohup "${cmd[@]}" </dev/null >/dev/null 2>&1
+    fi
+  ); then
+    die "$EXIT_FUSE" "tigrisfs failed to start (see $STATE/tigrisfs.log)"
+  fi
+}
+
+wait_for_mount() {
+  local n
+  n=0
+  while [[ "$n" -lt 20 ]]; do
+    if is_mounted && timeout 10 ls "$MP" >/dev/null 2>&1; then
+      return 0
+    fi
+    n=$((n + 1))
+    sleep 1
+  done
+  return 1
+}
+
+# --- main ---
+
+if ! [[ -r /proc/mounts ]]; then
+  die "$EXIT_OTHER" "/proc/mounts is not readable"
+fi
+
+if fast_path; then
+  log "already mounted at $MP"
+  exit "$EXIT_OK"
+fi
+
+mkdir -p "$STATE" || die "$EXIT_OTHER" "failed to create $STATE"
+exec 9>"$STATE/lock"
+if ! flock -w 120 9; then
+  die "$EXIT_OTHER" "could not acquire lock $STATE/lock within 120s"
+fi
+
+if fast_path; then
+  log "already mounted at $MP"
+  exit "$EXIT_OK"
+fi
+
+load_credentials
+check_fuse
+ensure_tigrisfs
+cleanup_dead_mount
+prepare_mountpoint
+start_mount
+
+if ! wait_for_mount; then
+  die "$EXIT_FUSE" "timed out waiting for FUSE mount at $MP"
+fi
+
+if command -v mountpoint >/dev/null 2>&1; then
+  if ! mountpoint -q "$MP"; then
+    die "$EXIT_FUSE" "mountpoint -q $MP failed after tigrisfs start"
+  fi
+elif ! is_mounted; then
+  die "$EXIT_FUSE" "$MP is not a fuse mount in /proc/mounts"
+fi
+
+if ! timeout 10 ls "$MP" >/dev/null 2>&1; then
+  die "$EXIT_FUSE" "mounted but ls $MP failed"
+fi
+
+if ! rw_check; then
+  die "$EXIT_RW" "mounted but read-write check failed at $MP"
+fi
+
+log "ready at $MP"
+exit "$EXIT_OK"
