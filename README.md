@@ -5,6 +5,8 @@ greppable `/workspace/brain` directory using [TigrisFS](https://github.com/tigri
 Linux AI agents (Grok Bot, Cursor cloud agents, and similar) can keep markdown
 notes and tools in object storage that survives ephemeral computer resets.
 
+**[Website](https://diegomarino.github.io/grok-greppable-brain/)** · [Write-up on X](https://x.com/diegomarino/status/2124169530117181527)
+
 ## Why a mounted folder?
 
 A Tigris bucket as a plain folder beats Google Drive, Notion, vector DBs, and
@@ -19,6 +21,10 @@ custom APIs for AI agents:
   and re-uploading whole files through the context window.
 - **No extra stack.** No vector DB, no embeddings, no schema — just plain
   Markdown and text files.
+- **Works with file-first tools.** Pair it with local-first agent tools like
+  [Kravis](https://github.com/diegomarino/kravis) (one JSON file per CRM record)
+  so multiple bots share the same workspace under `/workspace/brain/` with no
+  server and no database.
 
 Full write-up: [This is how I built a greppable shared brain for Grok bots](https://x.com/diegomarino/status/2124169530117181527).
 
