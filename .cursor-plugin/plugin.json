@@ -6,7 +6,9 @@
     "name": "Diego Mariño"
   },
   "license": "MIT",
+  "homepage": "https://github.com/diegomarino/grok-greppable-brain",
   "repository": "https://github.com/diegomarino/grok-greppable-brain",
+  "logo": "assets/logo.png",
   "keywords": [
     "tigris",
     "tigrisfs",

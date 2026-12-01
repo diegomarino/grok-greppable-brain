@@ -11,6 +11,9 @@ description: >
 `/workspace/brain` is a Tigris S3 bucket mounted with TigrisFS. It does not
 survive an ephemeral computer reset unless this skill remounts it.
 
+Hosted Cursor Cloud Agents load account and team plugins, not
+`~/.cursor/plugins/local`.
+
 ## Check
 
 ```bash
@@ -23,18 +26,23 @@ connected"), the mount is missing or dead. Mount it before any read or write.
 
 ## Install and mount
 
-From this skill directory:
+From the directory containing this `SKILL.md`, run:
 
 ```bash
-bash <skill-dir>/scripts/install.sh
+bash scripts/install.sh
 BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
 ```
 
 `install.sh` copies `brain-automount.sh` to `~/.local/share/brain-access/` and
 inserts an idempotent `# >>> brain-access >>>` block at the **top** of
-`~/.bashrc`. The hook treats the mount as healthy only when `/proc/mounts`
-lists a FUSE entry **and** `timeout 5 ls /workspace/brain` succeeds, so a
-dead "Transport endpoint is not connected" mount is remounted.
+`~/.bashrc`. That hook runs only in interactive shells (`bash -ic`), not in
+non-interactive `bash -c`. If this turn used a non-interactive shell, run
+`~/.local/share/brain-access/brain-automount.sh` explicitly.
+
+The hook treats the mount as healthy only when `/proc/mounts` lists a FUSE
+entry for `${BRAIN_MOUNTPOINT:-/workspace/brain}` **and**
+`timeout 5 ls` on that path succeeds, so a dead
+"Transport endpoint is not connected" mount is remounted.
 
 Set `BRAIN_ALLOW_OTHER=1` only if other local users must see the mount (also
 requires `user_allow_other` in `/etc/fuse.conf`). Do not pass `-o allow_other`
@@ -43,16 +51,18 @@ otherwise.
 ## Credentials
 
 Never hardcode account, vault, item, or bucket values. Never print secrets.
-Two modes are supported:
+
+If `OP_SERVICE_ACCOUNT_TOKEN` is set, 1Password mode is used and AWS env vars
+are **not** used as a fallback. Direct AWS env vars apply only when the token
+is unset.
 
 ### 1Password (recommended)
 
-Requires `OP_SERVICE_ACCOUNT_TOKEN`. Optional overrides:
+Requires `OP_SERVICE_ACCOUNT_TOKEN`, `BRAIN_OP_VAULT`, and `BRAIN_OP_ITEM`
+(no defaults). Optional override:
 
 | Variable | Default |
 | --- | --- |
-| `BRAIN_OP_VAULT` | `Agents` |
-| `BRAIN_OP_ITEM` | `tigris` |
 | `BRAIN_BUCKET` | item field `BUCKET_NAME` |
 
 The item must provide fields `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.

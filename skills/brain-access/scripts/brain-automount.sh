@@ -24,8 +24,8 @@ readonly OP_SHA256_ARM64="e56c379fabafb393ce699258e484694abe464870fb41f35ce1b5c3
 : "${HOME:?HOME must be set}"
 : "${BRAIN_MOUNTPOINT:=/workspace/brain}"
 : "${BRAIN_BUCKET:=}"
-: "${BRAIN_OP_VAULT:=Agents}"
-: "${BRAIN_OP_ITEM:=tigris}"
+: "${BRAIN_OP_VAULT:=}"
+: "${BRAIN_OP_ITEM:=}"
 : "${BRAIN_QUIET:=0}"
 : "${BRAIN_ALLOW_OTHER:=0}"
 : "${BRAIN_TOOLS_DIR:=/workspace/.tools}"
@@ -38,7 +38,7 @@ STATE="$BRAIN_CACHE_DIR"
 OP_VAULT="$BRAIN_OP_VAULT"
 OP_ITEM="$BRAIN_OP_ITEM"
 TFS_BIN="$TOOLS/bin/tigrisfs"
-SELF_DST="$HOME/.local/share/brain-access/brain-automount.sh"
+OP_BIN="$HOME/.local/bin/op"
 FUSERMOUNT=""
 
 log() {
@@ -74,28 +74,6 @@ rw_check() {
     test "$(cat "$f")" = "ok"
     rm -f "$f"
   ' bash "$f"
-}
-
-sync_self_from_brain() {
-  local src dst tmp
-  src="$MP/tools/brain-access/brain-automount.sh"
-  dst="$SELF_DST"
-  [[ -f "$src" && -s "$src" ]] || return 0
-  if [[ -f "$dst" ]] && cmp -s "$src" "$dst"; then
-    return 0
-  fi
-  if ! bash -n "$src"; then
-    err "bucket copy of brain-automount.sh failed bash -n; leaving local copy unchanged"
-    return 0
-  fi
-  mkdir -p "$(dirname "$dst")"
-  tmp="$dst.new"
-  if install -m755 "$src" "$tmp" && mv -f "$tmp" "$dst"; then
-    log "updated $dst from $src"
-  else
-    rm -f "$tmp"
-    err "failed to sync brain-automount.sh from the bucket"
-  fi
 }
 
 fast_path() {
@@ -143,10 +121,34 @@ PY
   fi
 }
 
+op_version_string() {
+  local bin="$1"
+  "$bin" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1
+}
+
+op_bin_ok() {
+  local pin_ver pin_hash actual
+  [[ -x "$OP_BIN" && -f "$OP_BIN.pin" ]] || return 1
+  read -r pin_ver pin_hash < "$OP_BIN.pin" || return 1
+  actual="$(sha256_of "$OP_BIN")"
+  [[ "$pin_ver" == "$OP_VERSION" && -n "$pin_hash" && "$actual" == "$pin_hash" ]]
+}
+
+op_path_ok() {
+  local found ver
+  found="$(command -v op 2>/dev/null || true)"
+  [[ -n "$found" && -x "$found" ]] || return 1
+  ver="$(op_version_string "$found")"
+  [[ "$ver" == "$OP_VERSION" ]]
+}
+
 ensure_op() {
   local arch url sha tmpdir zip bin
   export PATH="$HOME/.local/bin:${PATH}"
-  if command -v op >/dev/null 2>&1; then
+  if op_bin_ok; then
+    return 0
+  fi
+  if op_path_ok; then
     return 0
   fi
   arch="$(arch_name)"
@@ -176,9 +178,16 @@ ensure_op() {
     die "$EXIT_CREDS" "1Password CLI zip did not contain an op binary"
   fi
   mkdir -p "$HOME/.local/bin"
-  install -m755 "$bin" "$HOME/.local/bin/op"
+  if ! install -m755 "$bin" "$OP_BIN"; then
+    rm -rf "$tmpdir"
+    die "$EXIT_CREDS" "failed to install 1Password CLI to $OP_BIN"
+  fi
+  printf '%s %s\n' "$OP_VERSION" "$(sha256_of "$OP_BIN")" > "$OP_BIN.pin" || {
+    rm -rf "$tmpdir"
+    die "$EXIT_CREDS" "failed to record 1Password CLI pin"
+  }
   rm -rf "$tmpdir"
-  command -v op >/dev/null 2>&1 || die "$EXIT_CREDS" "op installed but not on PATH"
+  op_bin_ok || die "$EXIT_CREDS" "op at $OP_BIN failed version/digest check after install"
 }
 
 load_fields_from_op_json() {
@@ -215,6 +224,9 @@ load_credentials() {
   set +x
 
   if [[ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]]; then
+    if [[ -z "$OP_VAULT" || -z "$OP_ITEM" ]]; then
+      die "$EXIT_CREDS" "OP_SERVICE_ACCOUNT_TOKEN is set; also set BRAIN_OP_VAULT and BRAIN_OP_ITEM. 1Password mode does not fall back to AWS_* environment variables."
+    fi
     ensure_op
     op_conf="${OP_CONFIG_DIR:-$HOME/.config/op}"
     if [[ -d "$op_conf" ]]; then
@@ -254,7 +266,7 @@ load_credentials() {
     return 0
   fi
 
-  die "$EXIT_CREDS" "no credentials. Set OP_SERVICE_ACCOUNT_TOKEN (1Password item fields AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, BUCKET_NAME) or set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and BRAIN_BUCKET."
+  die "$EXIT_CREDS" "no credentials. Set OP_SERVICE_ACCOUNT_TOKEN, BRAIN_OP_VAULT, and BRAIN_OP_ITEM (1Password item fields AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, BUCKET_NAME) or set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and BRAIN_BUCKET."
 }
 
 tfs_bin_ok() {
@@ -331,39 +343,35 @@ check_fuse() {
 
 cleanup_dead_mount() {
   local ls_ok=0 rw_ok=0
+  if ! is_mounted; then
+    return 0
+  fi
   if timeout 5 ls "$MP" >/dev/null 2>&1; then
     ls_ok=1
   fi
   if [[ "$ls_ok" -eq 1 ]] && rw_check; then
     rw_ok=1
   fi
-  if is_mounted && [[ "$ls_ok" -eq 1 && "$rw_ok" -eq 1 ]]; then
+  if [[ "$ls_ok" -eq 1 && "$rw_ok" -eq 1 ]]; then
     return 0
   fi
-  if is_mounted || [[ "$ls_ok" -eq 0 && -e "$MP" ]]; then
-    log "clearing stale or read-only mount at $MP"
-    if [[ -n "$FUSERMOUNT" ]]; then
-      "$FUSERMOUNT" -uz "$MP" >/dev/null 2>&1 || true
-    fi
-    sudo -n umount -l "$MP" >/dev/null 2>&1 || true
-    if is_mounted; then
-      die "$EXIT_OTHER" "could not unmount stale $MP"
-    fi
+  log "clearing stale or read-only mount at $MP"
+  if [[ -n "$FUSERMOUNT" ]]; then
+    "$FUSERMOUNT" -uz "$MP" >/dev/null 2>&1 || true
+  fi
+  sudo -n umount -l "$MP" >/dev/null 2>&1 || true
+  if is_mounted; then
+    die "$EXIT_OTHER" "could not unmount stale $MP"
   fi
 }
 
-backup_local_mountpoint() {
-  local bak
+prepare_mountpoint() {
   if [[ -e "$MP" ]] && [[ ! -d "$MP" ]]; then
     die "$EXIT_OTHER" "$MP exists and is not a directory"
   fi
   if [[ -d "$MP" ]] && ! is_mounted; then
     if [[ -n "$(ls -A "$MP" 2>/dev/null || true)" ]]; then
-      bak="${MP}.premount-$(date +%Y%m%dT%H%M%S)"
-      log "backing up non-empty local $MP to $bak"
-      if ! mv "$MP" "$bak"; then
-        die "$EXIT_OTHER" "failed to move $MP aside before mount"
-      fi
+      die "$EXIT_OTHER" "$MP exists, is not a FUSE mount, and is not empty; refuse to mount over it"
     fi
   fi
   mkdir -p "$MP" || die "$EXIT_OTHER" "failed to create mountpoint $MP"
@@ -396,6 +404,8 @@ start_mount() {
     "$TFS_BIN"
     --endpoint "$AWS_ENDPOINT_URL_S3"
     --region "$AWS_REGION"
+    --uid "$(id -u)"
+    --gid "$(id -g)"
     --no-specials
     --memory-limit 256
     --no-log-color
@@ -410,8 +420,10 @@ start_mount() {
   # Export credentials in a subshell (never pass them as argv to env).
   # New session + closed stdio: bashrc/tool-runner exits must not hang on FDs
   # or SIGHUP the FUSE daemon.
+  # Unset OP_SERVICE_ACCOUNT_TOKEN so the daemon environ does not hold it.
   if ! (
     export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 AWS_REGION
+    unset OP_SERVICE_ACCOUNT_TOKEN
     if command -v setsid >/dev/null 2>&1; then
       setsid "${cmd[@]}" </dev/null >/dev/null 2>&1
     else
@@ -442,7 +454,6 @@ if ! [[ -r /proc/mounts ]]; then
 fi
 
 if fast_path; then
-  sync_self_from_brain
   log "already mounted at $MP"
   exit "$EXIT_OK"
 fi
@@ -454,7 +465,6 @@ if ! flock -w 120 9; then
 fi
 
 if fast_path; then
-  sync_self_from_brain
   log "already mounted at $MP"
   exit "$EXIT_OK"
 fi
@@ -463,7 +473,7 @@ load_credentials
 check_fuse
 ensure_tigrisfs
 cleanup_dead_mount
-backup_local_mountpoint
+prepare_mountpoint
 start_mount
 
 if ! wait_for_mount; then
@@ -486,6 +496,5 @@ if ! rw_check; then
   die "$EXIT_RW" "mounted but read-write check failed at $MP"
 fi
 
-sync_self_from_brain
 log "ready at $MP"
 exit "$EXIT_OK"
