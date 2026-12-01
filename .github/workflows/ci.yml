@@ -83,6 +83,7 @@ jobs:
           WORK="$(mktemp -d)"
           export HOME="$WORK/home"
           mkdir -p "$HOME"
+          echo '# existing bashrc' > "$HOME/.bashrc"
 
           bash "$SCRIPT_DIR/install.sh"
           bash "$SCRIPT_DIR/install.sh"
@@ -98,8 +99,9 @@ jobs:
 
           first="$(head -n 1 "$HOME/.bashrc")"
           test "$first" = "# >>> brain-access >>>"
+          grep -qx '# existing bashrc' "$HOME/.bashrc"
 
-          # Second install must not duplicate the hook.
+          # Re-runs on a non-empty bashrc must not grow the file.
           lines1="$(wc -l < "$HOME/.bashrc")"
           bash "$SCRIPT_DIR/install.sh"
           lines2="$(wc -l < "$HOME/.bashrc")"

@@ -368,7 +368,14 @@ start_mount() {
   done < <(allow_other_args)
 
   mkdir -p "$STATE"
-  cmd=("$TFS_BIN" --endpoint "$AWS_ENDPOINT_URL_S3" --region "$AWS_REGION")
+  cmd=(
+    "$TFS_BIN"
+    --endpoint "$AWS_ENDPOINT_URL_S3"
+    --region "$AWS_REGION"
+    --no-specials
+    --memory-limit 256
+    --no-log-color
+  )
   if [[ ${#extra[@]} -gt 0 ]]; then
     cmd+=("${extra[@]}")
   fi
@@ -376,12 +383,17 @@ start_mount() {
   cmd+=("$BRAIN_BUCKET" "$MP")
 
   log "mounting bucket at $MP"
-  if ! env \
-    AWS_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" \
-    AWS_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY" \
-    AWS_ENDPOINT_URL_S3="$AWS_ENDPOINT_URL_S3" \
-    AWS_REGION="$AWS_REGION" \
-    "${cmd[@]}"; then
+  # Export credentials in a subshell (never pass them as argv to env).
+  # New session + closed stdio: bashrc/tool-runner exits must not hang on FDs
+  # or SIGHUP the FUSE daemon.
+  if ! (
+    export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 AWS_REGION
+    if command -v setsid >/dev/null 2>&1; then
+      setsid "${cmd[@]}" </dev/null >/dev/null 2>&1
+    else
+      nohup "${cmd[@]}" </dev/null >/dev/null 2>&1
+    fi
+  ); then
     die "$EXIT_FUSE" "tigrisfs failed to start (see $STATE/tigrisfs.log)"
   fi
 }

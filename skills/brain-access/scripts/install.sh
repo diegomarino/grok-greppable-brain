@@ -18,7 +18,9 @@ if [[ ! -f "$SRC" ]]; then
 fi
 
 mkdir -p "$DST_DIR"
-install -m755 "$SRC" "$DST"
+if [[ ! "$SRC" -ef "$DST" ]]; then
+  install -m755 "$SRC" "$DST"
+fi
 
 bashrc_block() {
   cat <<'EOF'
@@ -57,7 +59,7 @@ strip_block() {
 tmp_body="$(mktemp)"
 tmp_out="$(mktemp)"
 cleanup() {
-  rm -f "$tmp_body" "$tmp_out"
+  rm -f "$tmp_body" "${tmp_body}.norm" "$tmp_out"
 }
 trap cleanup EXIT
 
@@ -67,10 +69,14 @@ else
   : > "$tmp_body"
 fi
 
+# Drop leftover leading blank lines so re-runs do not stack separators.
+awk 'BEGIN { skip=1 } skip && /^[[:space:]]*$/ { next } { skip=0; print }' \
+  "$tmp_body" > "${tmp_body}.norm"
+mv -f "${tmp_body}.norm" "$tmp_body"
+
 {
   bashrc_block
   if [[ -s "$tmp_body" ]]; then
-    # Keep a blank line between the hook and the rest of bashrc.
     printf '\n'
     cat "$tmp_body"
   fi
