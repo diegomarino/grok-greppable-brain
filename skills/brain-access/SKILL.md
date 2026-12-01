@@ -51,30 +51,27 @@ otherwise.
 ## Credentials
 
 Never hardcode account, vault, item, or bucket values. Never print secrets.
+Pick **one** of two modes.
 
 If `OP_SERVICE_ACCOUNT_TOKEN` is set, 1Password mode is used and ambient
-`AWS_*` / `BUCKET_NAME` env vars are cleared (no fallback). `BRAIN_BUCKET`
-remains an explicit bucket override. Direct AWS env vars apply only when the
-token is unset.
+`AWS_*` / `BRAIN_BUCKET` env vars are ignored. Direct AWS env vars apply only
+when the token is unset.
 
-### 1Password (recommended)
+### Option A: 1Password (recommended)
 
-Requires `OP_SERVICE_ACCOUNT_TOKEN`, `BRAIN_OP_VAULT`, and `BRAIN_OP_ITEM`
-(no defaults). Optional override:
+Set on the bot/machine: `OP_SERVICE_ACCOUNT_TOKEN`, `BRAIN_OP_VAULT`, and
+`BRAIN_OP_ITEM` (no defaults).
 
-| Variable | Default |
-| --- | --- |
-| `BRAIN_BUCKET` | item field `BUCKET_NAME` |
+Put these fields in that 1Password item: `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, `BRAIN_BUCKET`. Optional: `AWS_ENDPOINT_URL_S3`
+(default `https://t3.storage.dev`), `AWS_REGION` (default `auto`).
 
-The item must provide fields `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
-Optional fields: `AWS_ENDPOINT_URL_S3` (default `https://t3.storage.dev`),
-`AWS_REGION` (default `auto`), `BUCKET_NAME` (used when `BRAIN_BUCKET` is unset).
+### Option B: Direct environment variables (no 1Password)
 
-### Direct environment variables (no 1Password)
-
-Requires `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `BRAIN_BUCKET`.
-Optional: `AWS_ENDPOINT_URL_S3` (default `https://t3.storage.dev`),
-`AWS_REGION` (default `auto`).
+Leave `OP_SERVICE_ACCOUNT_TOKEN` unset. Set `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, and `BRAIN_BUCKET`. Optional:
+`AWS_ENDPOINT_URL_S3` (default `https://t3.storage.dev`), `AWS_REGION`
+(default `auto`).
 
 ## Exit codes
 
