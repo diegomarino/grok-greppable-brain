@@ -52,9 +52,10 @@ otherwise.
 
 Never hardcode account, vault, item, or bucket values. Never print secrets.
 
-If `OP_SERVICE_ACCOUNT_TOKEN` is set, 1Password mode is used and AWS env vars
-are **not** used as a fallback. Direct AWS env vars apply only when the token
-is unset.
+If `OP_SERVICE_ACCOUNT_TOKEN` is set, 1Password mode is used and ambient
+`AWS_*` / `BUCKET_NAME` env vars are cleared (no fallback). `BRAIN_BUCKET`
+remains an explicit bucket override. Direct AWS env vars apply only when the
+token is unset.
 
 ### 1Password (recommended)
 

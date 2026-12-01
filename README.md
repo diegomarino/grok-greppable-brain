@@ -67,8 +67,9 @@ BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
 
 ## Configuration
 
-If `OP_SERVICE_ACCOUNT_TOKEN` is set, 1Password mode is used and AWS env vars
-are **not** used as a fallback. In that mode `BRAIN_OP_VAULT` and
+If `OP_SERVICE_ACCOUNT_TOKEN` is set, 1Password mode is used and ambient
+`AWS_*` / `BUCKET_NAME` env vars are cleared (no fallback). `BRAIN_BUCKET` is
+still an explicit bucket override. In that mode `BRAIN_OP_VAULT` and
 `BRAIN_OP_ITEM` are required (no defaults). Direct AWS env vars are used only
 when the token is unset.
 
