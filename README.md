@@ -80,13 +80,14 @@ Hosted Cloud Agents will not pick up a copy placed only in
 Grok Bot and similar hosts may serve `SKILL.md` and `scripts/*.sh` only to the
 agent's file reader. Those paths are not on disk, so `bash scripts/install.sh`
 fails with `No such file or directory`. Follow **Install and mount** in
-`skills/brain-access/SKILL.md`, in order: run
-`~/.local/share/brain-access/brain-automount.sh` when it is already
-executable; otherwise run on-disk `scripts/install.sh` when `test -f`
-succeeds; otherwise write `scripts/install.sh` and `scripts/brain-automount.sh`
-from the file reader into a temp directory and run `bash install.sh` there.
-Download those two public scripts from this repository only when the file
-reader cannot see them. Do not write credentials into that temp directory.
+`skills/brain-access/SKILL.md`. When the current scripts are readable, on disk
+or through the file reader, run `install.sh` even if
+`~/.local/share/brain-access/brain-automount.sh` already exists, so a plugin
+update refreshes the automounter and the `~/.bashrc` hook. Run that installed
+automounter without reinstalling only when the current scripts are not
+readable. Download the two public scripts only when nothing is installed and
+the file reader cannot see them. Do not write credentials into that temp
+directory.
 
 ### Grok Build
 

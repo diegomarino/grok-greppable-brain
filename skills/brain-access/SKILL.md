@@ -26,34 +26,32 @@ connected"), the mount is missing or dead. Mount it before any read or write.
 
 ## Install and mount
 
-Use the first step that applies. Do not search the disk for another copy of
-these scripts.
+`install.sh` is idempotent. Run it whenever the current `scripts/install.sh`
+and `scripts/brain-automount.sh` are readable, even if
+`~/.local/share/brain-access/brain-automount.sh` already exists. That refreshes
+the installed automounter and repairs the `~/.bashrc` hook after a plugin
+update. Skip install only when those scripts are not readable. Use the first
+step that applies. Do not search the disk for another copy.
 
-1. **Already installed.** If `~/.local/share/brain-access/brain-automount.sh`
-   is executable, run it and skip install:
-
-```bash
-BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
-```
-
-2. **Scripts on disk.** If that file is missing and, in the directory that
-   contains this `SKILL.md`, `test -f scripts/install.sh` and
-   `test -f scripts/brain-automount.sh` both succeed:
+1. **Scripts on disk.** In the directory that contains this `SKILL.md`, if
+   `test -f scripts/install.sh` and `test -f scripts/brain-automount.sh` both
+   succeed:
 
 ```bash
 bash scripts/install.sh
 BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
 ```
 
-3. **Virtualized plugin files.** Some hosts (including Grok Bot) serve this
+2. **Virtualized plugin files.** Some hosts (including Grok Bot) serve this
    skill to the file reader only. Bash then reports `No such file or
    directory` for `scripts/install.sh`. Do not `cat`, `cp`, or `bash` that
-   virtual path. Create a temp directory, then read `scripts/install.sh` and
-   `scripts/brain-automount.sh` from this skill directory with the file
-   reader and write those exact bytes (shebang included; do not edit or
-   reformat) into it, with `brain-automount.sh` beside `install.sh`.
-   `install.sh` finds its sibling via `BASH_SOURCE`. Write nothing else
-   there: no credentials, tokens, or 1Password JSON.
+   virtual path. Read `scripts/install.sh` and `scripts/brain-automount.sh`
+   from this skill directory with the file reader and write those exact bytes
+   (shebang included; do not edit or reformat) into a new temp directory, with
+   `brain-automount.sh` beside `install.sh`. `install.sh` finds its sibling
+   via `BASH_SOURCE`. Write nothing else there: no credentials, tokens, or
+   1Password JSON. Do this even when an automounter is already installed, so
+   the installed copy matches the loaded skill.
 
 ```bash
 tmpdir="$(mktemp -d)"
@@ -75,11 +73,20 @@ fi
 
    On failure, stop. `$tmpdir` holds only those two scripts.
 
-4. **Public download.** Only if the file reader cannot see those scripts
-   either, download the public copies from this repository's default branch.
-   No tokens, no private URLs, no credentials on the command line. Prefer
-   step 3 whenever the file reader has the scripts, so the installed copies
-   match the loaded skill.
+3. **Already installed, scripts not readable.** If
+   `~/.local/share/brain-access/brain-automount.sh` is executable and neither
+   disk nor the file reader can see the current scripts, run it and do not
+   reinstall:
+
+```bash
+BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
+```
+
+4. **Public download.** Only if that automounter is missing and the file
+   reader cannot see the scripts, download the public copies from this
+   repository's default branch. No tokens, no private URLs, no credentials on
+   the command line. Prefer step 2 whenever the file reader has the scripts,
+   so the installed copies match the loaded skill.
 
 ```bash
 tmpdir="$(mktemp -d)"
