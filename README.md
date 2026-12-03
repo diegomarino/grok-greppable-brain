@@ -65,10 +65,11 @@ the bucket; pair those with a read-only MCP server if you need access there.
 
 ## Install as a plugin
 
-### Cursor
+### Cursor and Grok Bot
 
-1. Add this repository as a plugin (local path, GitHub, or the Cursor plugin
-   marketplace once published).
+1. Import this repository as a custom or team plugin marketplace.
+   `.cursor-plugin/marketplace.json` lists the plugin at the repository root.
+   The same checkout can also be added from a local path.
 2. Relies on default discovery: `skills/` — no `mcp.json` is required.
 3. Give the agent the `brain-access` skill (or let it match on `/workspace/brain`).
 
