@@ -32,7 +32,7 @@ Full write-up: [This is how I built a greppable shared brain for Grok bots](http
 
 1. The `brain-access` skill tells the agent to check `/proc/mounts` and
    `ls /workspace/brain` before using the directory.
-2. `scripts/install.sh` installs `brain-automount.sh` under
+2. `grok-greppable-brain/skills/brain-access/scripts/install.sh` installs `brain-automount.sh` under
    `~/.local/share/brain-access/` and prepends an idempotent block to
    `~/.bashrc` so later **interactive** shells remount quietly.
 3. `brain-automount.sh` verifies FUSE, loads credentials (1Password or
@@ -68,8 +68,9 @@ the bucket; pair those with a read-only MCP server if you need access there.
 ### Cursor and Grok Bot
 
 1. Import this repository as a custom or team plugin marketplace.
-   `.cursor-plugin/marketplace.json` lists the plugin at the repository root.
-   The same checkout can also be added from a local path.
+   `.cursor-plugin/marketplace.json` lists the plugin directory
+   `grok-greppable-brain/`. The same checkout can also be added from a
+   local path.
 2. Relies on default discovery: `skills/` — no `mcp.json` is required.
 3. Give the agent the `brain-access` skill (or let it match on `/workspace/brain`).
 
@@ -79,13 +80,13 @@ Hosted Cloud Agents will not pick up a copy placed only in
 ### Grok Build
 
 Ship this repo as a plugin the bot can load. The skill and scripts travel with
-the plugin; the agent should run `skills/brain-access/scripts/install.sh` on
+the plugin; the agent should run `grok-greppable-brain/skills/brain-access/scripts/install.sh` on
 each new computer, then `brain-automount.sh`.
 
 Manual install without a plugin loader:
 
 ```bash
-bash skills/brain-access/scripts/install.sh
+bash grok-greppable-brain/skills/brain-access/scripts/install.sh
 BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
 ```
 
