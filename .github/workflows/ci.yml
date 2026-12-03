@@ -54,6 +54,57 @@ jobs:
           print("plugin.json ok")
           PY
 
+      - name: Validate marketplace.json
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          path = Path(".cursor-plugin/marketplace.json")
+          data = json.loads(path.read_text(encoding="utf-8"))
+          plugin = json.loads(
+              Path(".cursor-plugin/plugin.json").read_text(encoding="utf-8")
+          )
+
+          allowed_top = {"name", "owner", "metadata", "plugins"}
+          extra = set(data) - allowed_top
+          if extra:
+              raise SystemExit(f"{path}: unexpected top-level keys: {sorted(extra)}")
+          if data.get("name") != "grok-greppable-brain":
+              raise SystemExit(f"{path}: expected name 'grok-greppable-brain'")
+
+          owner = data.get("owner")
+          if not isinstance(owner, dict) or set(owner) != {"name"}:
+              raise SystemExit(f"{path}: owner must be an object with only name")
+          if owner.get("name") != plugin["author"]["name"]:
+              raise SystemExit(f"{path}: owner.name must match plugin.json author.name")
+
+          metadata = data.get("metadata")
+          if not isinstance(metadata, dict) or not metadata.get("description"):
+              raise SystemExit(f"{path}: metadata.description is required")
+
+          plugins = data.get("plugins")
+          if not isinstance(plugins, list) or len(plugins) != 1:
+              raise SystemExit(f"{path}: plugins must be a one-item list")
+          entry = plugins[0]
+          if not isinstance(entry, dict) or set(entry) != {"name", "source", "description"}:
+              raise SystemExit(
+                  f"{path}: plugin entry must contain only name, source, and description"
+              )
+          name_re = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
+          if entry.get("name") != plugin.get("name") or not name_re.fullmatch(entry["name"]):
+              raise SystemExit(f"{path}: plugin name must match plugin.json")
+          if entry.get("source") != ".":
+              raise SystemExit(f"{path}: source must be '.' (repository root)")
+          if entry.get("description") != plugin.get("description"):
+              raise SystemExit(f"{path}: description must match plugin.json")
+          plugin_json = Path(entry["source"]) / ".cursor-plugin" / "plugin.json"
+          if not plugin_json.is_file():
+              raise SystemExit(f"{path}: missing {plugin_json}")
+          print("marketplace.json ok")
+          PY
+
       - name: Validate SKILL.md frontmatter
         run: |
           python3 - <<'PY'
