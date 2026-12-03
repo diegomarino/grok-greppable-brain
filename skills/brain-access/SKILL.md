@@ -26,18 +26,80 @@ connected"), the mount is missing or dead. Mount it before any read or write.
 
 ## Install and mount
 
-From the directory containing this `SKILL.md`, run:
+Use the first step that applies. Do not search the disk for another copy of
+these scripts.
+
+1. **Already installed.** If `~/.local/share/brain-access/brain-automount.sh`
+   is executable, run it and skip install:
+
+```bash
+BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
+```
+
+2. **Scripts on disk.** If that file is missing and, in the directory that
+   contains this `SKILL.md`, `test -f scripts/install.sh` and
+   `test -f scripts/brain-automount.sh` both succeed:
 
 ```bash
 bash scripts/install.sh
 BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
 ```
 
+3. **Virtualized plugin files.** Some hosts (including Grok Bot) serve this
+   skill to the file reader only. Bash then reports `No such file or
+   directory` for `scripts/install.sh`. Do not `cat`, `cp`, or `bash` that
+   virtual path. Create a temp directory, then read `scripts/install.sh` and
+   `scripts/brain-automount.sh` from this skill directory with the file
+   reader and write those exact bytes (shebang included; do not edit or
+   reformat) into it, with `brain-automount.sh` beside `install.sh`.
+   `install.sh` finds its sibling via `BASH_SOURCE`. Write nothing else
+   there: no credentials, tokens, or 1Password JSON.
+
+```bash
+tmpdir="$(mktemp -d)"
+printf '%s\n' "$tmpdir"
+```
+
+   After both files are in `$tmpdir`, run this in the same shell (if `$tmpdir`
+   is unset, use the printed path):
+
+```bash
+if bash "$tmpdir/install.sh"; then
+  rm -rf "$tmpdir"
+  BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
+else
+  status=$?
+  printf 'brain-access: install.sh failed (%s); left %s\n' "$status" "$tmpdir" >&2
+fi
+```
+
+   On failure, stop. `$tmpdir` holds only those two scripts.
+
+4. **Public download.** Only if the file reader cannot see those scripts
+   either, download the public copies from this repository's default branch.
+   No tokens, no private URLs, no credentials on the command line. Prefer
+   step 3 whenever the file reader has the scripts, so the installed copies
+   match the loaded skill.
+
+```bash
+tmpdir="$(mktemp -d)"
+base="https://raw.githubusercontent.com/diegomarino/grok-greppable-brain/main/skills/brain-access/scripts"
+curl -fsSL --retry 3 --retry-delay 1 -o "$tmpdir/install.sh" "$base/install.sh"
+curl -fsSL --retry 3 --retry-delay 1 -o "$tmpdir/brain-automount.sh" "$base/brain-automount.sh"
+if bash "$tmpdir/install.sh"; then
+  rm -rf "$tmpdir"
+  BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
+else
+  status=$?
+  printf 'brain-access: install.sh failed (%s); left %s\n' "$status" "$tmpdir" >&2
+fi
+```
+
 `install.sh` copies `brain-automount.sh` to `~/.local/share/brain-access/` and
 inserts an idempotent `# >>> brain-access >>>` block at the **top** of
 `~/.bashrc`. That hook runs only in interactive shells (`bash -ic`), not in
-non-interactive `bash -c`. If this turn used a non-interactive shell, run
-`~/.local/share/brain-access/brain-automount.sh` explicitly.
+non-interactive `bash -c`. If this turn used a non-interactive shell, the
+explicit `brain-automount.sh` command above is required.
 
 The hook treats the mount as healthy only when `/proc/mounts` lists a FUSE
 entry for `${BRAIN_MOUNTPOINT:-/workspace/brain}` **and**
