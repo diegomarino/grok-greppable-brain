@@ -21,8 +21,9 @@ jobs:
           import re
           from pathlib import Path
 
-          path = Path(".cursor-plugin/plugin.json")
+          path = Path("grok-greppable-brain/.cursor-plugin/plugin.json")
           data = json.loads(path.read_text(encoding="utf-8"))
+          plugin_root = path.parent.parent
           required = {
               "name": "grok-greppable-brain",
               "license": "MIT",
@@ -40,7 +41,7 @@ jobs:
           version = data.get("version")
           if not isinstance(version, str) or not semver.fullmatch(version):
               raise SystemExit(f"{path}: version must be valid semver, got {version!r}")
-          logo = Path(data["logo"])
+          logo = plugin_root / data["logo"]
           if not logo.is_file():
               raise SystemExit(f"{path}: logo file missing: {logo}")
           if not data.get("description"):
@@ -64,7 +65,9 @@ jobs:
           path = Path(".cursor-plugin/marketplace.json")
           data = json.loads(path.read_text(encoding="utf-8"))
           plugin = json.loads(
-              Path(".cursor-plugin/plugin.json").read_text(encoding="utf-8")
+              Path("grok-greppable-brain/.cursor-plugin/plugin.json").read_text(
+                  encoding="utf-8"
+              )
           )
 
           allowed_top = {"name", "owner", "metadata", "plugins"}
@@ -95,8 +98,10 @@ jobs:
           name_re = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
           if entry.get("name") != plugin.get("name") or not name_re.fullmatch(entry["name"]):
               raise SystemExit(f"{path}: plugin name must match plugin.json")
-          if entry.get("source") != ".":
-              raise SystemExit(f"{path}: source must be '.' (repository root)")
+          if entry.get("source") != "grok-greppable-brain":
+              raise SystemExit(
+                  f"{path}: source must be the plugin directory 'grok-greppable-brain'"
+              )
           if entry.get("description") != plugin.get("description"):
               raise SystemExit(f"{path}: description must match plugin.json")
           plugin_json = Path(entry["source"]) / ".cursor-plugin" / "plugin.json"
@@ -110,7 +115,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
 
-          path = Path("skills/brain-access/SKILL.md")
+          path = Path("grok-greppable-brain/skills/brain-access/SKILL.md")
           text = path.read_text(encoding="utf-8")
           if not text.startswith("---"):
               raise SystemExit(f"{path}: missing YAML frontmatter")
@@ -128,7 +133,7 @@ jobs:
       - name: Syntax-check and shellcheck scripts
         run: |
           shopt -s nullglob
-          scripts=(skills/brain-access/scripts/*.sh)
+          scripts=(grok-greppable-brain/skills/brain-access/scripts/*.sh)
           if [[ ${#scripts[@]} -eq 0 ]]; then
             echo "no scripts found" >&2
             exit 1
@@ -141,7 +146,7 @@ jobs:
       - name: Test install.sh idempotency, hook, and automount exit 2
         run: |
           set -euo pipefail
-          SCRIPT_DIR="$PWD/skills/brain-access/scripts"
+          SCRIPT_DIR="$PWD/grok-greppable-brain/skills/brain-access/scripts"
           WORK="$(mktemp -d)"
           export HOME="$WORK/home"
           mkdir -p "$HOME"

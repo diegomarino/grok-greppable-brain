@@ -90,7 +90,7 @@ BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
 
 ```bash
 tmpdir="$(mktemp -d)"
-base="https://raw.githubusercontent.com/diegomarino/grok-greppable-brain/main/skills/brain-access/scripts"
+base="https://raw.githubusercontent.com/diegomarino/grok-greppable-brain/main/grok-greppable-brain/skills/brain-access/scripts"
 curl -fsSL --retry 3 --retry-delay 1 -o "$tmpdir/install.sh" "$base/install.sh"
 curl -fsSL --retry 3 --retry-delay 1 -o "$tmpdir/brain-automount.sh" "$base/brain-automount.sh"
 if bash "$tmpdir/install.sh"; then

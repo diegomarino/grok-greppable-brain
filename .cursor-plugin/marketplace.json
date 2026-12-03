@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "grok-greppable-brain",
-      "source": ".",
+      "source": "grok-greppable-brain",
       "description": "Mount a Tigris S3 bucket as a persistent, greppable /workspace/brain across ephemeral agent computers."
     }
   ]
