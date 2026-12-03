@@ -34,7 +34,8 @@ Full write-up: [This is how I built a greppable shared brain for Grok bots](http
    `ls /workspace/brain` before using the directory.
 2. `scripts/install.sh` installs `brain-automount.sh` under
    `~/.local/share/brain-access/` and prepends an idempotent block to
-   `~/.bashrc` so later **interactive** shells remount quietly.
+   `~/.bashrc` so later **interactive** shells remount quietly. When those
+   scripts are not files bash can open, the skill materializes them first.
 3. `brain-automount.sh` verifies FUSE, loads credentials (1Password or
    environment variables), installs a pinned `tigrisfs` binary, and mounts the
    bucket at `${BRAIN_MOUNTPOINT:-/workspace/brain}`.
@@ -76,13 +77,25 @@ the bucket; pair those with a read-only MCP server if you need access there.
 Hosted Cloud Agents will not pick up a copy placed only in
 `~/.cursor/plugins/local`; install or enable the plugin on the account or team.
 
+Grok Bot and similar hosts may serve `SKILL.md` and `scripts/*.sh` only to the
+agent's file reader. Those paths are not on disk, so `bash scripts/install.sh`
+fails with `No such file or directory`. Follow **Install and mount** in
+`skills/brain-access/SKILL.md`. When the current scripts are readable, on disk
+or through the file reader, run `install.sh` even if
+`~/.local/share/brain-access/brain-automount.sh` already exists, so a plugin
+update refreshes the automounter and the `~/.bashrc` hook. Run that installed
+automounter without reinstalling only when the current scripts are not
+readable. Download the two public scripts only when nothing is installed and
+the file reader cannot see them. Do not write credentials into that temp
+directory.
+
 ### Grok Build
 
-Ship this repo as a plugin the bot can load. The skill and scripts travel with
-the plugin; the agent should run `skills/brain-access/scripts/install.sh` on
-each new computer, then `brain-automount.sh`.
+Ship this repo as a plugin the bot can load. On each new computer, follow
+**Install and mount** in `skills/brain-access/SKILL.md`. Do not assume
+`skills/brain-access/scripts/install.sh` is a path bash can open.
 
-Manual install without a plugin loader:
+Manual install from a real checkout:
 
 ```bash
 bash skills/brain-access/scripts/install.sh
