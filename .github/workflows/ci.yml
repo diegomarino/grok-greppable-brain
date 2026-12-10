@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 jobs:
   validate:
@@ -12,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck psmisc lsof
 
       - name: Validate plugin.json
         run: |
@@ -138,7 +139,7 @@ jobs:
             echo "no scripts found" >&2
             exit 1
           fi
-          for s in "${scripts[@]}"; do
+          for s in "${scripts[@]}" tests/brain-access-checks.sh; do
             bash -n "$s"
             shellcheck "$s"
           done
@@ -152,8 +153,8 @@ jobs:
           mkdir -p "$HOME"
           echo '# existing bashrc' > "$HOME/.bashrc"
 
-          bash "$SCRIPT_DIR/install.sh"
-          bash "$SCRIPT_DIR/install.sh"
+          bash "$SCRIPT_DIR/install.sh" --local
+          bash "$SCRIPT_DIR/install.sh" --local
 
           dst="$HOME/.local/share/brain-access/brain-automount.sh"
           test -x "$dst"
@@ -177,7 +178,7 @@ jobs:
 
           # Re-runs on a non-empty bashrc must not grow the file.
           lines1="$(wc -l < "$HOME/.bashrc")"
-          bash "$SCRIPT_DIR/install.sh"
+          bash "$SCRIPT_DIR/install.sh" --local
           lines2="$(wc -l < "$HOME/.bashrc")"
           test "$lines1" = "$lines2"
 
@@ -189,7 +190,7 @@ jobs:
           printf '%s\n' '# symlink target' > "$real"
           chmod 644 "$real"
           ln -s "$real" "$HOME/.bashrc"
-          bash "$SCRIPT_DIR/install.sh"
+          bash "$SCRIPT_DIR/install.sh" --local
           test -L "$HOME/.bashrc"
           test "$(readlink "$HOME/.bashrc")" = "$real"
           test "$(stat -c %a "$real")" = "644"
@@ -214,6 +215,10 @@ jobs:
           code=$?
           set -e
           test "$code" = "2"
+          if lsof "$WORK/cache/lock" >/dev/null 2>&1; then
+            echo "exit 2 left the lock held" >&2
+            exit 1
+          fi
 
           # Token without vault/item must fail (no private defaults).
           set +e
@@ -237,4 +242,10 @@ jobs:
             exit 1
           fi
 
+          test "$(bash "$SCRIPT_DIR/brain-automount.sh" --version)" = "dev"
+          grep -qx 'BRAIN_AUTOMOUNT_VERSION="dev"' "$SCRIPT_DIR/brain-automount.sh"
+
           echo "install.sh idempotency, hook, and exit-2 checks ok"
+
+      - name: Test lock release, credential trimming, and release install
+        run: bash tests/brain-access-checks.sh

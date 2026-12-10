@@ -26,96 +26,96 @@ connected"), the mount is missing or dead. Mount it before any read or write.
 
 ## Install and mount
 
-`install.sh` is idempotent. Run it whenever the current `scripts/install.sh`
-and `scripts/brain-automount.sh` are readable, even if
-`~/.local/share/brain-access/brain-automount.sh` already exists. That refreshes
-the installed automounter and repairs the `~/.bashrc` hook after a plugin
-update. Skip install only when those scripts are not readable. Use the first
-step that applies. Do not search the disk for another copy.
-
-1. **Scripts on disk.** In the directory that contains this `SKILL.md`, if
-   `test -f scripts/install.sh` and `test -f scripts/brain-automount.sh` both
-   succeed:
+Install or update with one command:
 
 ```bash
-bash scripts/install.sh
-BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
+curl -fsSL https://github.com/diegomarino/grok-greppable-brain/releases/latest/download/install.sh | bash
 ```
 
-2. **Virtualized plugin files.** Some hosts (including Grok Bot) serve this
-   skill to the file reader only. Bash then reports `No such file or
-   directory` for `scripts/install.sh`. Do not `cat`, `cp`, or `bash` that
-   virtual path. Read `scripts/install.sh` and `scripts/brain-automount.sh`
-   from this skill directory with the file reader and write those exact bytes
-   (shebang included; do not edit or reformat) into a new temp directory, with
-   `brain-automount.sh` beside `install.sh`. `install.sh` finds its sibling
-   via `BASH_SOURCE`. Write nothing else there: no credentials, tokens, or
-   1Password JSON. Do this even when an automounter is already installed, so
-   the installed copy matches the loaded skill.
+Downloading `install.sh` and running it with `bash` is the same single step.
+It always downloads `brain-automount.sh` from the latest GitHub release, checks
+`bash -n` and `--version`, then replaces
+`~/.local/share/brain-access/brain-automount.sh` with `mv` in that directory.
+A download whose version is `dev`, or whose `--version` fails, is not
+installed. The existing automounter and `~/.bashrc` hook are left unchanged.
 
-```bash
-tmpdir="$(mktemp -d)"
-printf '%s\n' "$tmpdir"
-```
-
-   After both files are in `$tmpdir`, run this in the same shell (if `$tmpdir`
-   is unset, use the printed path):
-
-```bash
-if bash "$tmpdir/install.sh"; then
-  rm -rf "$tmpdir"
-  BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
-else
-  status=$?
-  printf 'brain-access: install.sh failed (%s); left %s\n' "$status" "$tmpdir" >&2
-fi
-```
-
-   On failure, stop. `$tmpdir` holds only those two scripts.
-
-3. **Already installed, scripts not readable.** If
-   `~/.local/share/brain-access/brain-automount.sh` is executable and neither
-   disk nor the file reader can see the current scripts, run it and do not
-   reinstall:
+The command is idempotent. It refreshes the `# >>> brain-access >>>` block at
+the **top** of `~/.bashrc`. That hook runs only in interactive shells
+(`bash -ic`), not in non-interactive `bash -c`. If this turn used a
+non-interactive shell, mount explicitly:
 
 ```bash
 BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
 ```
-
-4. **Public download.** Only if that automounter is missing and the file
-   reader cannot see the scripts, download the public copies from this
-   repository's default branch. No tokens, no private URLs, no credentials on
-   the command line. Prefer step 2 whenever the file reader has the scripts,
-   so the installed copies match the loaded skill.
-
-```bash
-tmpdir="$(mktemp -d)"
-base="https://raw.githubusercontent.com/diegomarino/grok-greppable-brain/main/grok-greppable-brain/skills/brain-access/scripts"
-curl -fsSL --retry 3 --retry-delay 1 -o "$tmpdir/install.sh" "$base/install.sh"
-curl -fsSL --retry 3 --retry-delay 1 -o "$tmpdir/brain-automount.sh" "$base/brain-automount.sh"
-if bash "$tmpdir/install.sh"; then
-  rm -rf "$tmpdir"
-  BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
-else
-  status=$?
-  printf 'brain-access: install.sh failed (%s); left %s\n' "$status" "$tmpdir" >&2
-fi
-```
-
-`install.sh` copies `brain-automount.sh` to `~/.local/share/brain-access/` and
-inserts an idempotent `# >>> brain-access >>>` block at the **top** of
-`~/.bashrc`. That hook runs only in interactive shells (`bash -ic`), not in
-non-interactive `bash -c`. If this turn used a non-interactive shell, the
-explicit `brain-automount.sh` command above is required.
 
 The hook treats the mount as healthy only when `/proc/mounts` lists a FUSE
 entry for `${BRAIN_MOUNTPOINT:-/workspace/brain}` **and**
 `timeout 5 ls` on that path succeeds, so a dead
 "Transport endpoint is not connected" mount is remounted.
 
+`install.sh` prints the installed version when it finishes.
+
+Some hosts (including Grok Bot) serve this skill to the file reader only. Bash
+then reports `No such file or directory` for `scripts/install.sh`. Do not
+`cat`, `cp`, or `bash` that virtual path. Use the `curl` command above. If
+`curl` cannot reach GitHub and
+`~/.local/share/brain-access/brain-automount.sh` is already executable, run
+that installed script and do not search the disk for another copy. Do not
+write credentials, tokens, or 1Password JSON into a temp directory.
+
+From a git checkout, install the sibling script with `--local`. That copy is
+version `dev`. The installer says so. Do not use `--local` on shared machines.
+
+```bash
+bash scripts/install.sh --local
+```
+
 Set `BRAIN_ALLOW_OTHER=1` only if other local users must see the mount (also
 requires `user_allow_other` in `/etc/fuse.conf`). Do not pass `-o allow_other`
 otherwise.
+
+## Version
+
+`brain-automount.sh --version` prints only the version and exits 0. It does
+not mount, take the lock, call `op`, or use the network.
+
+To see whether an install is behind the latest release, do not call the GitHub
+API (60 unauthenticated requests per hour, shared by every agent on the
+machine). Follow the redirect and take the tag from the final URL:
+
+```bash
+installed="$(~/.local/share/brain-access/brain-automount.sh --version)"
+final="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/diegomarino/grok-greppable-brain/releases/latest)"
+latest="${final##*/}"
+printf '%s\n%s\n' "$installed" "$latest" | sort -V
+```
+
+If the two versions differ, run the install command again. When versions must
+be ordered, use `sort -V`, never a plain string comparison.
+
+The automount script checks this only when it is about to mount, not on later
+use of a healthy mount. The check never prevents a mount. If GitHub does not
+respond, it mounts the installed version and prints a warning.
+
+## Stuck lock
+
+An older automount could leave `tigrisfs` or `op daemon` holding
+`${BRAIN_CACHE_DIR:-$HOME/.cache/brain-automount}/lock` after the script
+exited. Later mounts then wait 120s and exit 6. The message lists the PIDs
+and process names when `fuser` or `lsof` is available. The script does not
+stop those processes.
+
+After upgrading a machine that still has that lock:
+
+```bash
+lock="${BRAIN_CACHE_DIR:-$HOME/.cache/brain-automount}/lock"
+fuser -v "$lock" || true
+lsof "$lock" || true
+```
+
+Stop the listed `tigrisfs` or `op daemon` once. Confirm the command name
+before stopping it (`kill PID`). Check again. When `fuser` and `lsof` report
+nobody, the lock is free. Mount again.
 
 ## Credentials
 
@@ -125,6 +125,11 @@ Pick **one** of two modes.
 If `OP_SERVICE_ACCOUNT_TOKEN` is set, 1Password mode is used and ambient
 `AWS_*` / `BRAIN_BUCKET` env vars are ignored. Direct AWS env vars apply only
 when the token is unset.
+
+Leading and trailing spaces, carriage returns, and newlines are removed from
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`,
+`AWS_REGION`, and `BRAIN_BUCKET`, whether they come from 1Password or the
+environment. If a required value is empty after that, the script exits 2.
 
 ### Option A: 1Password (recommended)
 
@@ -151,7 +156,7 @@ Leave `OP_SERVICE_ACCOUNT_TOKEN` unset. Set `AWS_ACCESS_KEY_ID`,
 | 3 | tigrisfs install failed |
 | 4 | Mount/FUSE failed |
 | 5 | Mounted but read-write check failed |
-| 6 | Other (lock or mountpoint) |
+| 6 | Lock not acquired within 120s (message lists holding PIDs and names) or mountpoint problem |
 
 ## Verify
 
@@ -167,3 +172,5 @@ before declaring the mount fixed.
 - A FUSE mount needs a Linux shell with `/dev/fuse`. On a shell-less surface
   (for example Slack) say so: this skill cannot mount there. Pair read-only
   access with an MCP server if one is configured.
+- Do not stop a process that holds the mount lock unless you have confirmed
+  its name. See **Stuck lock**.

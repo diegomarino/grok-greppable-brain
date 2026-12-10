@@ -32,10 +32,11 @@ Full write-up: [This is how I built a greppable shared brain for Grok bots](http
 
 1. The `brain-access` skill tells the agent to check `/proc/mounts` and
    `ls /workspace/brain` before using the directory.
-2. `grok-greppable-brain/skills/brain-access/scripts/install.sh` installs `brain-automount.sh` under
+2. `install.sh` installs `brain-automount.sh` under
    `~/.local/share/brain-access/` and prepends an idempotent block to
-   `~/.bashrc` so later **interactive** shells remount quietly. When those
-   scripts are not files bash can open, the skill materializes them first.
+   `~/.bashrc` so later **interactive** shells remount quietly. By default it
+   downloads the latest GitHub release. `install.sh --local` installs the
+   sibling checkout and warns when that copy is version `dev`.
 3. `brain-automount.sh` verifies FUSE, loads credentials (1Password or
    environment variables), installs a pinned `tigrisfs` binary, and mounts the
    bucket at `${BRAIN_MOUNTPOINT:-/workspace/brain}`.
@@ -82,14 +83,9 @@ Grok Bot and similar hosts may serve `SKILL.md` and `scripts/*.sh` only to the
 agent's file reader. Those paths are not on disk, so
 `bash grok-greppable-brain/skills/brain-access/scripts/install.sh`
 fails with `No such file or directory`. Follow **Install and mount** in
-`grok-greppable-brain/skills/brain-access/SKILL.md`. When the current scripts are readable, on disk
-or through the file reader, run `install.sh` even if
-`~/.local/share/brain-access/brain-automount.sh` already exists, so a plugin
-update refreshes the automounter and the `~/.bashrc` hook. Run that installed
-automounter without reinstalling only when the current scripts are not
-readable. Download the two public scripts only when nothing is installed and
-the file reader cannot see them. Do not write credentials into that temp
-directory.
+`grok-greppable-brain/skills/brain-access/SKILL.md`: one command downloads the
+latest release. Do not write credentials into a temp directory. A version
+check never blocks a mount.
 
 ### Grok Build
 
@@ -98,12 +94,15 @@ Ship this repo as a plugin the bot can load. On each new computer, follow
 Do not assume
 `grok-greppable-brain/skills/brain-access/scripts/install.sh` is a path bash can open.
 
-Manual install from a real checkout:
+Install or update:
 
 ```bash
-bash grok-greppable-brain/skills/brain-access/scripts/install.sh
+curl -fsSL https://github.com/diegomarino/grok-greppable-brain/releases/latest/download/install.sh | bash
 BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
 ```
+
+From a git checkout, `bash grok-greppable-brain/skills/brain-access/scripts/install.sh --local`
+installs the sibling script and warns that the copy is version `dev`.
 
 ## Configuration
 
@@ -169,7 +168,7 @@ export AWS_REGION=auto                              # optional
 | 3 | tigrisfs download, verify, or install failed |
 | 4 | FUSE device, fusermount, or mount failed |
 | 5 | Mounted but the write/read/delete check failed |
-| 6 | Lock not acquired or mountpoint could not be prepared |
+| 6 | Lock not acquired within 120s (holders are listed when known) or mountpoint could not be prepared |
 
 ## Security design
 
@@ -183,6 +182,8 @@ export AWS_REGION=auto                              # optional
   it reports version `2.42.0`, or when `$HOME/.local/bin/op.pin` matches
   that version and digest.
 - `-o allow_other` is off unless `BRAIN_ALLOW_OTHER=1`.
+- Leading and trailing spaces, carriage returns, and newlines are stripped
+  from credential fields and `BRAIN_BUCKET` before use.
 - Info logs never print secrets. Do not `rm -rf` the mount without checking
   `/proc/mounts` first.
 
