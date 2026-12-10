@@ -4,13 +4,9 @@ name: release
 
 on:
   push:
-    branches:
-      - main
-      - cursor/brain-access-release-e581
+    branches: [main]
     paths:
       - "grok-greppable-brain/skills/brain-access/scripts/**"
-      - ".github/workflows/release.yml"
-      - "tests/**"
   workflow_dispatch:
 
 permissions:
