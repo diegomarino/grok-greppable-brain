@@ -1,0 +1,151 @@
+# Publishes brain-access script releases. Does not commit to main.
+# The git copy of brain-automount.sh stays BRAIN_AUTOMOUNT_VERSION="dev".
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "grok-greppable-brain/skills/brain-access/scripts/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: brain-access-release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: validate
+    # workflow_dispatch can select another ref. Only main may become latest.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Seal version and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TARGET: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          src="grok-greppable-brain/skills/brain-access/scripts/brain-automount.sh"
+          install_src="grok-greppable-brain/skills/brain-access/scripts/install.sh"
+          if ! grep -qx 'BRAIN_AUTOMOUNT_VERSION="dev"' "$src"; then
+            echo "source brain-automount.sh must keep BRAIN_AUTOMOUNT_VERSION=\"dev\"" >&2
+            exit 1
+          fi
+          if [[ -z "${RELEASE_TARGET:-}" ]]; then
+            echo "missing release target" >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$RELEASE_TARGET" ]]; then
+            echo "checkout $(git rev-parse HEAD) is not ${RELEASE_TARGET}" >&2
+            exit 1
+          fi
+
+          git fetch --tags --force origin
+
+          prefix="$(date -u +%Y.%-m.%-d)"
+          count=0
+          while IFS= read -r tag; do
+            [[ -z "$tag" ]] && continue
+            rest="${tag#"${prefix}."}"
+            if [[ "$tag" == "${prefix}."* && "$rest" =~ ^[0-9]+$ ]]; then
+              count=$((count + 1))
+            fi
+          done < <(git tag -l "${prefix}.*")
+          version="${prefix}.$((count + 1))"
+          if [[ ! "$version" =~ ^[0-9]{4}\.([1-9]|1[0-2])\.([1-9]|[12][0-9]|3[01])\.[1-9][0-9]*$ ]]; then
+            echo "refusing version ${version}" >&2
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/${version}" >/dev/null; then
+            echo "tag ${version} already exists" >&2
+            exit 1
+          fi
+          echo "release version ${version} target ${RELEASE_TARGET}"
+
+          dist="${RUNNER_TEMP}/brain-release"
+          mkdir -p "$dist"
+          SEAL_VERSION="$version" SEAL_SRC="$src" SEAL_DEST="$dist/brain-automount.sh" python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          version = os.environ["SEAL_VERSION"]
+          src = Path(os.environ["SEAL_SRC"])
+          dest = Path(os.environ["SEAL_DEST"])
+          old = 'BRAIN_AUTOMOUNT_VERSION="dev"'
+          text = src.read_text(encoding="utf-8")
+          if text.count(old) != 1:
+              raise SystemExit(f"expected exactly one dev version assignment, found {text.count(old)}")
+          lines = []
+          replaced = 0
+          for line in text.splitlines(keepends=True):
+              body = line.rstrip("\r\n")
+              if body == old:
+                  ending = line[len(body):]
+                  lines.append(f'BRAIN_AUTOMOUNT_VERSION="{version}"{ending}')
+                  replaced += 1
+              else:
+                  lines.append(line)
+          if replaced != 1:
+              raise SystemExit("failed to seal version")
+          dest.write_text("".join(lines), encoding="utf-8")
+          PY
+          cp -- "$install_src" "$dist/install.sh"
+          chmod 755 "$dist/brain-automount.sh" "$dist/install.sh"
+
+          if grep -q 'BRAIN_AUTOMOUNT_VERSION="dev"' "$dist/brain-automount.sh"; then
+            echo "sealed script still says dev" >&2
+            exit 1
+          fi
+          if ! grep -qx 'BRAIN_AUTOMOUNT_VERSION="dev"' "$src"; then
+            echo "sealing modified the git source" >&2
+            exit 1
+          fi
+          bash -n "$dist/brain-automount.sh"
+          bash -n "$dist/install.sh"
+
+          ver_home="$(mktemp -d)"
+          if ! got="$(HOME="$ver_home" bash "$dist/brain-automount.sh" --version 2>"$ver_home/err")"; then
+            echo "sealed --version failed" >&2
+            exit 1
+          fi
+          if [[ "$got" != "$version" ]]; then
+            echo "sealed --version did not print ${version}" >&2
+            exit 1
+          fi
+          if [[ -s "$ver_home/err" ]]; then
+            echo "sealed --version wrote to stderr" >&2
+            exit 1
+          fi
+          if [[ -e "$ver_home/.cache/brain-automount/lock" ]]; then
+            echo "sealed --version took the mount lock" >&2
+            exit 1
+          fi
+
+          gh release create "$version" \
+            "$dist/brain-automount.sh" \
+            "$dist/install.sh" \
+            --target "$RELEASE_TARGET" \
+            --title "$version" \
+            --notes "$(cat <<EOF
+          Brain-access automount ${version}.
+
+          - \`brain-automount.sh\` prints this version from \`--version\`.
+          - \`install.sh\` installs that release.
+          EOF
+          )"

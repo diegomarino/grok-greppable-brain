@@ -4,6 +4,14 @@
 set -u
 set -o pipefail
 
+# Stamped by the release workflow. Stays "dev" in git; do not edit by hand.
+BRAIN_AUTOMOUNT_VERSION="dev"
+
+if [[ "${1:-}" == "--version" ]]; then
+  printf '%s\n' "$BRAIN_AUTOMOUNT_VERSION"
+  exit 0
+fi
+
 umask 077
 
 readonly EXIT_OK=0
@@ -56,6 +64,129 @@ die() {
   shift
   err "$*"
   exit "$code"
+}
+
+# Drop leading and trailing space, CR, and LF. Does not print the value.
+trim_edges() {
+  local v="$1"
+  v="${v#"${v%%[![:space:]]*}"}"
+  v="${v%"${v##*[![:space:]]}"}"
+  printf '%s' "$v"
+}
+
+sanitize_credential_fields() {
+  local key val
+  for key in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 AWS_REGION BRAIN_BUCKET; do
+    if [[ -n "${!key+x}" ]]; then
+      val="${!key}"
+      val="$(trim_edges "$val")"
+      printf -v "$key" '%s' "$val"
+    fi
+  done
+  if [[ -z "${AWS_ENDPOINT_URL_S3:-}" ]]; then
+    AWS_ENDPOINT_URL_S3="https://t3.storage.dev"
+  fi
+  if [[ -z "${AWS_REGION:-}" ]]; then
+    AWS_REGION="auto"
+  fi
+}
+
+# PIDs and command names that have the lock file open, excluding this process.
+lock_holders() {
+  local line pid cmd holders="" self pids rest pid_clean seen=""
+  self="$$"
+  if command -v lsof >/dev/null 2>&1; then
+    pid=""
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      case "$line" in
+        p*) pid="${line#p}" ;;
+        c*)
+          cmd="${line#c}"
+          cmd="${cmd//[^[:alnum:]_.+-]/}"
+          if [[ -n "$pid" && "$pid" != "$self" ]]; then
+            case " $seen " in
+              *" $pid "*) ;;
+              *)
+                seen="$seen $pid"
+                if [[ -n "$cmd" ]]; then
+                  holders="${holders:+$holders, }${pid} (${cmd})"
+                else
+                  holders="${holders:+$holders, }${pid}"
+                fi
+                ;;
+            esac
+          fi
+          ;;
+      esac
+    done < <(lsof -F pc "$STATE/lock" 2>/dev/null || true)
+  fi
+  if [[ -z "$holders" ]] && command -v fuser >/dev/null 2>&1; then
+    pids="$(fuser "$STATE/lock" 2>&1 || true)"
+    rest="${pids#*:}"
+    for pid in $rest; do
+      pid_clean="${pid//[^0-9]/}"
+      [[ -n "$pid_clean" && "$pid_clean" != "$self" ]] || continue
+      case " $seen " in
+        *" $pid_clean "*) continue ;;
+      esac
+      seen="$seen $pid_clean"
+      cmd="$(ps -p "$pid_clean" -o comm= 2>/dev/null || true)"
+      cmd="${cmd//[^[:alnum:]_.+-]/}"
+      if [[ -n "$cmd" ]]; then
+        holders="${holders:+$holders, }${pid_clean} (${cmd})"
+      else
+        holders="${holders:+$holders, }${pid_clean}"
+      fi
+    done
+  fi
+  if [[ -z "$holders" ]]; then
+    printf '%s' "unknown"
+  else
+    printf '%s' "$holders"
+  fi
+}
+
+# Compare with the latest release tag. Never changes the mount outcome.
+check_release_version() {
+  local url final tag first
+  url="https://github.com/diegomarino/grok-greppable-brain/releases/latest"
+  VERSION_NOTICE=""
+  if ! command -v curl >/dev/null 2>&1; then
+    VERSION_NOTICE="could not reach GitHub releases; mounting installed version ${BRAIN_AUTOMOUNT_VERSION}"
+    err "$VERSION_NOTICE"
+    return 0
+  fi
+  if ! final="$(curl -fsSL --connect-timeout 5 --max-time 10 -o /dev/null -w '%{url_effective}' "$url" 2>/dev/null)"; then
+    VERSION_NOTICE="could not reach GitHub releases; mounting installed version ${BRAIN_AUTOMOUNT_VERSION}"
+    err "$VERSION_NOTICE"
+    return 0
+  fi
+  tag="${final##*/}"
+  if [[ ! "$tag" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}\.[0-9]+$ ]]; then
+    VERSION_NOTICE="could not read the latest release tag; mounting installed version ${BRAIN_AUTOMOUNT_VERSION}"
+    err "$VERSION_NOTICE"
+    return 0
+  fi
+  if [[ "$tag" == "$BRAIN_AUTOMOUNT_VERSION" ]]; then
+    return 0
+  fi
+  first="$(printf '%s\n%s\n' "$BRAIN_AUTOMOUNT_VERSION" "$tag" | sort -V | sed -n '1p')"
+  if [[ "$first" == "$BRAIN_AUTOMOUNT_VERSION" ]]; then
+    VERSION_NOTICE="installed automount ${BRAIN_AUTOMOUNT_VERSION} is behind release ${tag}; re-run install.sh (mounting anyway)"
+  else
+    VERSION_NOTICE="installed automount ${BRAIN_AUTOMOUNT_VERSION} does not match release ${tag}; re-run install.sh (mounting anyway)"
+  fi
+  err "$VERSION_NOTICE"
+  return 0
+}
+
+record_version() {
+  mkdir -p "$STATE"
+  printf 'brain-automount version %s\n' "$BRAIN_AUTOMOUNT_VERSION" >> "$STATE/tigrisfs.log"
+  if [[ -n "${VERSION_NOTICE:-}" ]]; then
+    printf 'brain-automount: %s\n' "$VERSION_NOTICE" >> "$STATE/tigrisfs.log"
+  fi
+  log "version ${BRAIN_AUTOMOUNT_VERSION}"
 }
 
 is_mounted() {
@@ -123,7 +254,8 @@ PY
 
 op_version_string() {
   local bin="$1"
-  "$bin" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1
+  # Close the mount lock fd. `op` may leave `op daemon` running in the background.
+  "$bin" --version 9>&- 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1
 }
 
 op_bin_ok() {
@@ -234,13 +366,13 @@ load_credentials() {
     if [[ -d "$op_conf" ]]; then
       chmod 700 "$op_conf" || true
     fi
-    if ! timeout 30 op whoami >/dev/null 2>&1; then
+    if ! timeout 30 op whoami >/dev/null 2>&1 9>&-; then
       die "$EXIT_CREDS" "1Password CLI failed (op whoami). Check OP_SERVICE_ACCOUNT_TOKEN."
     fi
     if ! command -v python3 >/dev/null 2>&1; then
       die "$EXIT_CREDS" "python3 is required to parse 1Password item JSON"
     fi
-    if ! item_json="$(timeout 90 op item get "$OP_ITEM" --vault "$OP_VAULT" --format json)"; then
+    if ! item_json="$(timeout 90 op item get "$OP_ITEM" --vault "$OP_VAULT" --format json 9>&-)"; then
       die "$EXIT_CREDS" "failed to read 1Password item '$OP_ITEM' in vault '$OP_VAULT'"
     fi
     if ! eval_out="$(printf '%s' "$item_json" | load_fields_from_op_json)"; then
@@ -249,20 +381,18 @@ load_credentials() {
     item_json=""
     eval "$eval_out"
     eval_out=""
-    : "${AWS_ACCESS_KEY_ID:=}"
-    : "${AWS_SECRET_ACCESS_KEY:=}"
-    : "${AWS_ENDPOINT_URL_S3:=https://t3.storage.dev}"
-    : "${AWS_REGION:=auto}"
-    : "${BRAIN_BUCKET:=}"
-    if [[ -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" || -z "$BRAIN_BUCKET" ]]; then
+    sanitize_credential_fields
+    if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" || -z "${BRAIN_BUCKET:-}" ]]; then
       die "$EXIT_CREDS" "1Password item is missing AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, or BRAIN_BUCKET"
     fi
     return 0
   fi
 
   if [[ -n "${AWS_ACCESS_KEY_ID:-}" && -n "${AWS_SECRET_ACCESS_KEY:-}" && -n "${BRAIN_BUCKET:-}" ]]; then
-    : "${AWS_ENDPOINT_URL_S3:=https://t3.storage.dev}"
-    : "${AWS_REGION:=auto}"
+    sanitize_credential_fields
+    if [[ -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" || -z "$BRAIN_BUCKET" ]]; then
+      die "$EXIT_CREDS" "AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, or BRAIN_BUCKET is empty"
+    fi
     return 0
   fi
 
@@ -421,17 +551,20 @@ start_mount() {
   # New session + closed stdio: bashrc/tool-runner exits must not hang on FDs
   # or SIGHUP the FUSE daemon.
   # Unset OP_SERVICE_ACCOUNT_TOKEN so the daemon environ does not hold it.
+  # Close fd 9 so a surviving tigrisfs cannot keep the flock after we exit.
   if ! (
+    exec 9>&-
     export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 AWS_REGION
     unset OP_SERVICE_ACCOUNT_TOKEN
     if command -v setsid >/dev/null 2>&1; then
-      setsid "${cmd[@]}" </dev/null >/dev/null 2>&1
+      setsid "${cmd[@]}" </dev/null >/dev/null 2>&1 9>&-
     else
-      nohup "${cmd[@]}" </dev/null >/dev/null 2>&1
+      nohup "${cmd[@]}" </dev/null >/dev/null 2>&1 9>&-
     fi
   ); then
     die "$EXIT_FUSE" "tigrisfs failed to start (see $STATE/tigrisfs.log)"
   fi
+  record_version
 }
 
 wait_for_mount() {
@@ -458,10 +591,13 @@ if fast_path; then
   exit "$EXIT_OK"
 fi
 
+# Only when a mount is about to happen, not on a later use of a healthy mount.
+check_release_version
+
 mkdir -p "$STATE" || die "$EXIT_OTHER" "failed to create $STATE"
 exec 9>"$STATE/lock"
 if ! flock -w 120 9; then
-  die "$EXIT_OTHER" "could not acquire lock $STATE/lock within 120s"
+  die "$EXIT_OTHER" "could not acquire lock ${STATE}/lock within 120s; held by: $(lock_holders)"
 fi
 
 if fast_path; then
@@ -469,6 +605,7 @@ if fast_path; then
   exit "$EXIT_OK"
 fi
 
+record_version
 load_credentials
 check_fuse
 ensure_tigrisfs
@@ -477,8 +614,10 @@ prepare_mountpoint
 start_mount
 
 if ! wait_for_mount; then
+  record_version
   die "$EXIT_FUSE" "timed out waiting for FUSE mount at $MP"
 fi
+record_version
 
 if command -v mountpoint >/dev/null 2>&1; then
   if ! mountpoint -q "$MP"; then

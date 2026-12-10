@@ -1,26 +1,98 @@
 #!/usr/bin/env bash
 # Install brain-automount.sh and an idempotent ~/.bashrc hook at the top of the file.
+# Default: download the latest release. --local installs the sibling development script.
 set -euo pipefail
 
 : "${HOME:?HOME must be set}"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC="$SCRIPT_DIR/brain-automount.sh"
 DST_DIR="$HOME/.local/share/brain-access"
 DST="$DST_DIR/brain-automount.sh"
 BASHRC="$HOME/.bashrc"
 MARKER_BEGIN="# >>> brain-access >>>"
 MARKER_END="# <<< brain-access <<<"
+RELEASE_URL="https://github.com/diegomarino/grok-greppable-brain/releases/latest/download/brain-automount.sh"
 
-if [[ ! -f "$SRC" ]]; then
-  printf 'brain-access install: missing %s\n' "$SRC" >&2
+use_local=0
+if [[ $# -gt 1 ]]; then
+  printf 'brain-access install: unexpected arguments\n' >&2
+  exit 1
+fi
+if [[ $# -eq 1 ]]; then
+  if [[ "$1" != "--local" ]]; then
+    printf 'brain-access install: unknown argument %s\n' "$1" >&2
+    exit 1
+  fi
+  use_local=1
+fi
+
+tmp=""
+tmp_body=""
+tmp_out=""
+cleanup() {
+  if [[ -n "$tmp" && -e "$tmp" ]]; then
+    rm -f -- "$tmp"
+  fi
+  if [[ -n "$tmp_body" ]]; then
+    rm -f -- "$tmp_body" "${tmp_body}.norm"
+  fi
+  if [[ -n "$tmp_out" ]]; then
+    rm -f -- "$tmp_out"
+  fi
+}
+trap cleanup EXIT
+
+mkdir -p "$DST_DIR"
+# Same directory as the destination so mv replaces the directory entry only.
+tmp="$(mktemp "${DST_DIR}/.brain-automount.XXXXXX")"
+
+if [[ "$use_local" -eq 1 ]]; then
+  script_path="${BASH_SOURCE[0]:-}"
+  if [[ -z "$script_path" || ! -f "$script_path" ]]; then
+    printf 'brain-access install: --local requires running install.sh from a file\n' >&2
+    exit 1
+  fi
+  script_dir="$(cd "$(dirname "$script_path")" && pwd)"
+  src="$script_dir/brain-automount.sh"
+  if [[ ! -f "$src" ]]; then
+    printf 'brain-access install: missing %s\n' "$src" >&2
+    exit 1
+  fi
+  cp -- "$src" "$tmp"
+else
+  if ! command -v curl >/dev/null 2>&1; then
+    printf 'brain-access install: curl is required; existing install left unchanged\n' >&2
+    exit 1
+  fi
+  if ! curl -fsSL --retry 3 --retry-delay 1 -o "$tmp" "$RELEASE_URL"; then
+    printf 'brain-access install: failed to download %s; existing install left unchanged\n' "$RELEASE_URL" >&2
+    exit 1
+  fi
+fi
+
+if ! bash -n "$tmp"; then
+  printf 'brain-access install: bash -n failed; existing install left unchanged\n' >&2
   exit 1
 fi
 
-mkdir -p "$DST_DIR"
-if [[ ! "$SRC" -ef "$DST" ]]; then
-  install -m755 "$SRC" "$DST"
+if ! ver="$(bash "$tmp" --version 2>/dev/null)"; then
+  printf 'brain-access install: brain-automount.sh --version failed; existing install left unchanged\n' >&2
+  exit 1
 fi
+if [[ -z "$ver" || "$ver" == *$'\n'* || "$ver" == *$'\r'* ]]; then
+  printf 'brain-access install: brain-automount.sh --version did not print a single version; existing install left unchanged\n' >&2
+  exit 1
+fi
+if [[ "$use_local" -eq 0 && "$ver" == "dev" ]]; then
+  printf 'brain-access install: refusing to install version dev; existing install left unchanged\n' >&2
+  exit 1
+fi
+if [[ "$use_local" -eq 1 && "$ver" == "dev" ]]; then
+  printf 'brain-access install: warning: installing local development copy (version dev)\n' >&2
+fi
+
+chmod 755 "$tmp"
+mv -f -- "$tmp" "$DST"
+tmp=""
 
 bashrc_block() {
   cat <<'EOF'
@@ -63,10 +135,6 @@ strip_block() {
 
 tmp_body="$(mktemp)"
 tmp_out="$(mktemp)"
-cleanup() {
-  rm -f "$tmp_body" "${tmp_body}.norm" "$tmp_out"
-}
-trap cleanup EXIT
 
 if [[ -e "$BASHRC" && ! -f "$BASHRC" ]]; then
   printf 'brain-access install: %s exists and is not a regular file\n' "$BASHRC" >&2
@@ -97,5 +165,7 @@ mv -f "${tmp_body}.norm" "$tmp_body"
 cat "$tmp_out" > "$BASHRC"
 trap - EXIT
 rm -f "$tmp_body" "$tmp_out"
+tmp_body=""
+tmp_out=""
 
-printf 'brain-access install: wrote %s and updated %s\n' "$DST" "$BASHRC"
+printf 'brain-access install: installed %s version %s and updated %s\n' "$DST" "$ver" "$BASHRC"
