@@ -13,6 +13,26 @@ if [[ ! -f "$AUTOMOUNT" || ! -f "$INSTALL" ]]; then
   exit 1
 fi
 
+# Synthetic fixture values. Never commit sample keys, bucket names, or ids.
+rand_id() {
+  python3 -c 'import secrets; print(secrets.token_hex(8), end="")'
+}
+FIX_KEY="$(rand_id)"
+FIX_SECRET="$(rand_id)"
+FIX_BUCKET="b$(rand_id)"
+FIX_TOKEN="$(rand_id)"
+FIX_VAULT="v$(rand_id)"
+FIX_ITEM="i$(rand_id)"
+FIX_ENDPOINT="https://e$(rand_id).invalid"
+FIX_REGION="r$(rand_id)"
+AMB_KEY="$(rand_id)"
+AMB_SECRET="$(rand_id)"
+AMB_BUCKET="b$(rand_id)"
+AMB_ENDPOINT="https://a$(rand_id).invalid"
+AMB_REGION="r$(rand_id)"
+export FIX_KEY FIX_SECRET FIX_BUCKET FIX_TOKEN FIX_VAULT FIX_ITEM \
+  FIX_ENDPOINT FIX_REGION AMB_KEY AMB_SECRET AMB_BUCKET AMB_ENDPOINT AMB_REGION
+
 pids=()
 track() {
   pids+=("$1")
@@ -36,14 +56,15 @@ fail() {
 }
 
 assert_no_secrets() {
-  local file="$1"
+  local file="$1" needle
   if [[ ! -f "$file" ]]; then
     return 0
   fi
-  if grep -F -e 'example-secret-key' -e 'example-access-key' -e 'example-token' \
-    -e 'ambient-secret-key' -e 'ambient-access-key' "$file" >/dev/null; then
-    fail "secret-like value appeared in $file"
-  fi
+  for needle in "$FIX_KEY" "$FIX_SECRET" "$FIX_TOKEN" "$AMB_KEY" "$AMB_SECRET"; do
+    if grep -F -e "$needle" "$file" >/dev/null; then
+      fail "secret-like value appeared in $file"
+    fi
+  done
 }
 
 assert_lock_free() {
@@ -107,7 +128,26 @@ case "${1:-}" in
     exit 0
     ;;
   item)
-    cat "$dir/item.json"
+    python3 - <<'PY' || exit 1
+import json
+import os
+import sys
+
+names = {
+    "AWS_ACCESS_KEY_ID": ("BRAIN_EXPECT_KEY", "\n"),
+    "AWS_SECRET_ACCESS_KEY": ("BRAIN_EXPECT_SECRET", "\r\n"),
+    "BRAIN_BUCKET": ("BRAIN_EXPECT_BUCKET", "\r\n"),
+    "AWS_ENDPOINT_URL_S3": ("BRAIN_EXPECT_ENDPOINT", "\r\n"),
+    "AWS_REGION": ("BRAIN_EXPECT_REGION", "\r\n"),
+}
+fields = []
+for label, (src, suffix) in names.items():
+    if src not in os.environ:
+        sys.stderr.write("missing %s\n" % src)
+        sys.exit(1)
+    fields.append({"label": label, "value": os.environ[src] + suffix})
+json.dump({"fields": fields}, sys.stdout)
+PY
     ;;
   *)
     exit 0
@@ -218,8 +258,8 @@ env -i \
   BRAIN_CACHE_DIR="$empty_state" \
   BRAIN_TOOLS_DIR="$empty_home/tools" \
   BRAIN_MOUNTPOINT="$empty_home/mnt" \
-  AWS_ACCESS_KEY_ID=$'example-access-key\n' \
-  AWS_SECRET_ACCESS_KEY=$'example-secret-key\r\n' \
+  AWS_ACCESS_KEY_ID="${FIX_KEY}"$'\n' \
+  AWS_SECRET_ACCESS_KEY="${FIX_SECRET}"$'\r\n' \
   BRAIN_BUCKET=$'\n' \
   bash "$AUTOMOUNT" >"$empty_home/out" 2>"$empty_home/err"
 empty_code=$?
@@ -353,24 +393,6 @@ run_mount() {
   write_op_stub "$stub/op"
   write_tfs_stub "$tools/bin/tigrisfs"
   pin_tfs "$tools/bin/tigrisfs"
-  if [[ "$mode" == "op" ]]; then
-    python3 - "$stub/item.json" <<'PY'
-import json
-import sys
-json.dump(
-    {
-        "fields": [
-            {"label": "AWS_ACCESS_KEY_ID", "value": "example-access-key\n"},
-            {"label": "AWS_SECRET_ACCESS_KEY", "value": "example-secret-key\r\n"},
-            {"label": "BRAIN_BUCKET", "value": "example-bucket\r\n"},
-            {"label": "AWS_ENDPOINT_URL_S3", "value": "https://example.invalid\r\n"},
-            {"label": "AWS_REGION", "value": "eu-example\r\n"},
-        ]
-    },
-    open(sys.argv[1], "w"),
-)
-PY
-  fi
   err="$work/err"
   out="$work/out"
   set +e
@@ -383,19 +405,19 @@ PY
       BRAIN_TOOLS_DIR="$tools" \
       BRAIN_MOUNTPOINT="$mp" \
       BRAIN_STUB_DIR="$stub" \
-      BRAIN_EXPECT_BUCKET="example-bucket" \
-      BRAIN_EXPECT_KEY="example-access-key" \
-      BRAIN_EXPECT_SECRET="example-secret-key" \
-      BRAIN_EXPECT_ENDPOINT="https://example.invalid" \
-      BRAIN_EXPECT_REGION="eu-example" \
-      OP_SERVICE_ACCOUNT_TOKEN="example-token" \
-      BRAIN_OP_VAULT="example-vault" \
-      BRAIN_OP_ITEM="example-item" \
-      AWS_ACCESS_KEY_ID=$'ambient-access-key\n' \
-      AWS_SECRET_ACCESS_KEY=$'ambient-secret-key\r\n' \
-      AWS_ENDPOINT_URL_S3=$'https://ambient.invalid\n' \
-      AWS_REGION=$'ambient-region\r\n' \
-      BRAIN_BUCKET=$'ambient-bucket\n' \
+      BRAIN_EXPECT_BUCKET="$FIX_BUCKET" \
+      BRAIN_EXPECT_KEY="$FIX_KEY" \
+      BRAIN_EXPECT_SECRET="$FIX_SECRET" \
+      BRAIN_EXPECT_ENDPOINT="$FIX_ENDPOINT" \
+      BRAIN_EXPECT_REGION="$FIX_REGION" \
+      OP_SERVICE_ACCOUNT_TOKEN="$FIX_TOKEN" \
+      BRAIN_OP_VAULT="$FIX_VAULT" \
+      BRAIN_OP_ITEM="$FIX_ITEM" \
+      AWS_ACCESS_KEY_ID="${AMB_KEY}"$'\n' \
+      AWS_SECRET_ACCESS_KEY="${AMB_SECRET}"$'\r\n' \
+      AWS_ENDPOINT_URL_S3="${AMB_ENDPOINT}"$'\n' \
+      AWS_REGION="${AMB_REGION}"$'\r\n' \
+      BRAIN_BUCKET="${AMB_BUCKET}"$'\n' \
       bash "$AUTOMOUNT" >"$out" 2>"$err"
   else
     env -i \
@@ -406,15 +428,15 @@ PY
       BRAIN_TOOLS_DIR="$tools" \
       BRAIN_MOUNTPOINT="$mp" \
       BRAIN_STUB_DIR="$stub" \
-      BRAIN_EXPECT_BUCKET="example-bucket" \
-      BRAIN_EXPECT_KEY="example-access-key" \
-      BRAIN_EXPECT_SECRET="example-secret-key" \
-      BRAIN_EXPECT_ENDPOINT="https://example.invalid" \
-      BRAIN_EXPECT_REGION="eu-example" \
-      AWS_ACCESS_KEY_ID=$'example-access-key\n' \
-      AWS_SECRET_ACCESS_KEY=$'example-secret-key\r\n' \
-      AWS_ENDPOINT_URL_S3=$'https://example.invalid\n' \
-      AWS_REGION=$'eu-example\r\n' \
+      BRAIN_EXPECT_BUCKET="$FIX_BUCKET" \
+      BRAIN_EXPECT_KEY="$FIX_KEY" \
+      BRAIN_EXPECT_SECRET="$FIX_SECRET" \
+      BRAIN_EXPECT_ENDPOINT="$FIX_ENDPOINT" \
+      BRAIN_EXPECT_REGION="$FIX_REGION" \
+      AWS_ACCESS_KEY_ID="${FIX_KEY}"$'\n' \
+      AWS_SECRET_ACCESS_KEY="${FIX_SECRET}"$'\r\n' \
+      AWS_ENDPOINT_URL_S3="${FIX_ENDPOINT}"$'\n' \
+      AWS_REGION="${FIX_REGION}"$'\r\n' \
       BRAIN_BUCKET="$bucket_suffix" \
       bash "$AUTOMOUNT" >"$out" 2>"$err"
   fi
@@ -465,14 +487,14 @@ PY
       BRAIN_TOOLS_DIR="$tools" \
       BRAIN_MOUNTPOINT="$mp" \
       BRAIN_STUB_DIR="$stub" \
-      BRAIN_EXPECT_BUCKET="example-bucket" \
-      BRAIN_EXPECT_KEY="example-access-key" \
-      BRAIN_EXPECT_SECRET="example-secret-key" \
-      BRAIN_EXPECT_ENDPOINT="https://example.invalid" \
-      BRAIN_EXPECT_REGION="eu-example" \
-      OP_SERVICE_ACCOUNT_TOKEN="example-token" \
-      BRAIN_OP_VAULT="example-vault" \
-      BRAIN_OP_ITEM="example-item" \
+      BRAIN_EXPECT_BUCKET="$FIX_BUCKET" \
+      BRAIN_EXPECT_KEY="$FIX_KEY" \
+      BRAIN_EXPECT_SECRET="$FIX_SECRET" \
+      BRAIN_EXPECT_ENDPOINT="$FIX_ENDPOINT" \
+      BRAIN_EXPECT_REGION="$FIX_REGION" \
+      OP_SERVICE_ACCOUNT_TOKEN="$FIX_TOKEN" \
+      BRAIN_OP_VAULT="$FIX_VAULT" \
+      BRAIN_OP_ITEM="$FIX_ITEM" \
       bash "$AUTOMOUNT" >"$work/out2" 2>"$work/err2"
   else
     timeout 90 env -i \
@@ -483,16 +505,16 @@ PY
       BRAIN_TOOLS_DIR="$tools" \
       BRAIN_MOUNTPOINT="$mp" \
       BRAIN_STUB_DIR="$stub" \
-      BRAIN_EXPECT_BUCKET="example-bucket" \
-      BRAIN_EXPECT_KEY="example-access-key" \
-      BRAIN_EXPECT_SECRET="example-secret-key" \
-      BRAIN_EXPECT_ENDPOINT="https://example.invalid" \
-      BRAIN_EXPECT_REGION="eu-example" \
-      AWS_ACCESS_KEY_ID="example-access-key" \
-      AWS_SECRET_ACCESS_KEY="example-secret-key" \
-      AWS_ENDPOINT_URL_S3="https://example.invalid" \
-      AWS_REGION="eu-example" \
-      BRAIN_BUCKET="example-bucket" \
+      BRAIN_EXPECT_BUCKET="$FIX_BUCKET" \
+      BRAIN_EXPECT_KEY="$FIX_KEY" \
+      BRAIN_EXPECT_SECRET="$FIX_SECRET" \
+      BRAIN_EXPECT_ENDPOINT="$FIX_ENDPOINT" \
+      BRAIN_EXPECT_REGION="$FIX_REGION" \
+      AWS_ACCESS_KEY_ID="$FIX_KEY" \
+      AWS_SECRET_ACCESS_KEY="$FIX_SECRET" \
+      AWS_ENDPOINT_URL_S3="$FIX_ENDPOINT" \
+      AWS_REGION="$FIX_REGION" \
+      BRAIN_BUCKET="$FIX_BUCKET" \
       bash "$AUTOMOUNT" >"$work/out2" 2>"$work/err2"
   fi
   code=$?
@@ -514,7 +536,7 @@ PY
 }
 
 if [[ "$have_fuse" -eq 1 ]]; then
-  run_mount "bucket lf" env $'example-bucket \n'
+  run_mount "bucket lf" env "${FIX_BUCKET} "$'\n'
   run_mount "bucket crlf via op" op ""
 else
   printf 'note: /dev/fuse unavailable; skipped tigrisfs mount checks\n'
@@ -558,16 +580,16 @@ env = {
     "BRAIN_TOOLS_DIR": os.environ["BRAIN_TEST_TOOLS"],
     "BRAIN_MOUNTPOINT": os.environ["BRAIN_TEST_MP"],
     "BRAIN_STUB_DIR": os.environ["BRAIN_TEST_STUB"],
-    "BRAIN_EXPECT_BUCKET": "example-bucket",
-    "BRAIN_EXPECT_KEY": "example-access-key",
-    "BRAIN_EXPECT_SECRET": "example-secret-key",
-    "BRAIN_EXPECT_ENDPOINT": "https://example.invalid",
-    "BRAIN_EXPECT_REGION": "eu-example",
-    "AWS_ACCESS_KEY_ID": "example-access-key\n",
-    "AWS_SECRET_ACCESS_KEY": "example-secret-key\r\n",
-    "AWS_ENDPOINT_URL_S3": "https://example.invalid\n",
-    "AWS_REGION": "eu-example\r\n",
-    "BRAIN_BUCKET": "example-bucket\r\n",
+    "BRAIN_EXPECT_BUCKET": os.environ["FIX_BUCKET"],
+    "BRAIN_EXPECT_KEY": os.environ["FIX_KEY"],
+    "BRAIN_EXPECT_SECRET": os.environ["FIX_SECRET"],
+    "BRAIN_EXPECT_ENDPOINT": os.environ["FIX_ENDPOINT"],
+    "BRAIN_EXPECT_REGION": os.environ["FIX_REGION"],
+    "AWS_ACCESS_KEY_ID": os.environ["FIX_KEY"] + "\n",
+    "AWS_SECRET_ACCESS_KEY": os.environ["FIX_SECRET"] + "\r\n",
+    "AWS_ENDPOINT_URL_S3": os.environ["FIX_ENDPOINT"] + "\n",
+    "AWS_REGION": os.environ["FIX_REGION"] + "\r\n",
+    "BRAIN_BUCKET": os.environ["FIX_BUCKET"] + "\r\n",
 }
 master, slave = pty.openpty()
 pid = os.fork()
@@ -636,16 +658,16 @@ PY
     BRAIN_TOOLS_DIR="$hook_tools" \
     BRAIN_MOUNTPOINT="$hook_mp" \
     BRAIN_STUB_DIR="$hook_stub" \
-    BRAIN_EXPECT_BUCKET="example-bucket" \
-    BRAIN_EXPECT_KEY="example-access-key" \
-    BRAIN_EXPECT_SECRET="example-secret-key" \
-    BRAIN_EXPECT_ENDPOINT="https://example.invalid" \
-    BRAIN_EXPECT_REGION="eu-example" \
-    AWS_ACCESS_KEY_ID="example-access-key" \
-    AWS_SECRET_ACCESS_KEY="example-secret-key" \
-    AWS_ENDPOINT_URL_S3="https://example.invalid" \
-    AWS_REGION="eu-example" \
-    BRAIN_BUCKET="example-bucket" \
+    BRAIN_EXPECT_BUCKET="$FIX_BUCKET" \
+    BRAIN_EXPECT_KEY="$FIX_KEY" \
+    BRAIN_EXPECT_SECRET="$FIX_SECRET" \
+    BRAIN_EXPECT_ENDPOINT="$FIX_ENDPOINT" \
+    BRAIN_EXPECT_REGION="$FIX_REGION" \
+    AWS_ACCESS_KEY_ID="$FIX_KEY" \
+    AWS_SECRET_ACCESS_KEY="$FIX_SECRET" \
+    AWS_ENDPOINT_URL_S3="$FIX_ENDPOINT" \
+    AWS_REGION="$FIX_REGION" \
+    BRAIN_BUCKET="$FIX_BUCKET" \
     bash "$AUTOMOUNT" >"$hook_work/out" 2>"$hook_work/err"
   hook_code=$?
   set -e

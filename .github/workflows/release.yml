@@ -36,12 +36,21 @@ jobs:
       - name: Seal version and publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TARGET: ${{ github.sha }}
         run: |
           set -euo pipefail
           src="grok-greppable-brain/skills/brain-access/scripts/brain-automount.sh"
           install_src="grok-greppable-brain/skills/brain-access/scripts/install.sh"
           if ! grep -qx 'BRAIN_AUTOMOUNT_VERSION="dev"' "$src"; then
             echo "source brain-automount.sh must keep BRAIN_AUTOMOUNT_VERSION=\"dev\"" >&2
+            exit 1
+          fi
+          if [[ -z "${RELEASE_TARGET:-}" ]]; then
+            echo "missing release target" >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$RELEASE_TARGET" ]]; then
+            echo "checkout $(git rev-parse HEAD) is not ${RELEASE_TARGET}" >&2
             exit 1
           fi
 
@@ -65,7 +74,7 @@ jobs:
             echo "tag ${version} already exists" >&2
             exit 1
           fi
-          echo "release version ${version}"
+          echo "release version ${version} target ${RELEASE_TARGET}"
 
           dist="${RUNNER_TEMP}/brain-release"
           mkdir -p "$dist"
@@ -129,6 +138,7 @@ jobs:
           gh release create "$version" \
             "$dist/brain-automount.sh" \
             "$dist/install.sh" \
+            --target "$RELEASE_TARGET" \
             --title "$version" \
             --notes "$(cat <<EOF
           Brain-access automount ${version}.
