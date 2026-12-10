@@ -113,9 +113,27 @@ fuser -v "$lock" || true
 lsof "$lock" || true
 ```
 
-Stop the listed `tigrisfs` or `op daemon` once. Confirm the command name
-before stopping it (`kill PID`). Check again. When `fuser` and `lsof` report
-nobody, the lock is free. Mount again.
+Stopping an `op daemon` that holds the lock is safe. Stopping a `tigrisfs`
+that holds the lock is not safe when that process is serving the live mount
+at `${BRAIN_MOUNTPOINT:-/workspace/brain}`: it takes the brain down for every
+agent on the machine.
+
+Tell the two apart before stopping anything. The mountpoint is a healthy
+FUSE mount when the awk line below is present and `timeout 5 ls` on that
+path succeeds. That `tigrisfs` PID is the one serving it when
+`/proc/PID/cmdline` includes the same mountpoint.
+
+```bash
+mp="${BRAIN_MOUNTPOINT:-/workspace/brain}"
+awk -v mp="$mp" '$2==mp && $3 ~ /^fuse/' /proc/mounts
+tr '\0' ' ' < /proc/PID/cmdline; echo
+```
+
+If both match, leave that `tigrisfs` running and stop only an `op daemon`
+that still holds the lock. Stop a `tigrisfs` only when it is stale: the awk
+line is empty, or `ls` fails (including "Transport endpoint is not
+connected"). Confirm the command name, then `kill PID`. When `fuser` and
+`lsof` report nobody on the lock, the lock is free. Mount again.
 
 ## Credentials
 
@@ -172,5 +190,5 @@ before declaring the mount fixed.
 - A FUSE mount needs a Linux shell with `/dev/fuse`. On a shell-less surface
   (for example Slack) say so: this skill cannot mount there. Pair read-only
   access with an MCP server if one is configured.
-- Do not stop a process that holds the mount lock unless you have confirmed
-  its name. See **Stuck lock**.
+- Stopping an `op daemon` that holds the mount lock is safe. Do not stop a
+  `tigrisfs` that is serving the live mount. See **Stuck lock**.
