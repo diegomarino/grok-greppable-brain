@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y shellcheck psmisc lsof
+        run: sudo apt-get update && sudo apt-get install -y shellcheck psmisc lsof fuse3
 
       - name: Validate plugin.json
         run: |
@@ -248,4 +248,4 @@ jobs:
           echo "install.sh idempotency, hook, and exit-2 checks ok"
 
       - name: Test lock release, credential trimming, and release install
-        run: bash tests/brain-access-checks.sh
+        run: REQUIRE_FUSE=1 bash tests/brain-access-checks.sh

@@ -346,6 +346,19 @@ set -e
 [[ "$(sha256sum "$installed" | awk '{print $1}')" == "$sum1" ]] || fail "curl failure changed the install"
 pass "download failure leaves install"
 
+pipe_home="$(mktemp -d)"
+set +e
+env -i HOME="$pipe_home" PATH="/usr/bin:/bin" bash -s -- --local < "$INSTALL" \
+  >"$pipe_home/out" 2>"$pipe_home/err"
+pipe_code=$?
+set -e
+[[ "$pipe_code" -eq 1 ]] || fail "piped --local exited ${pipe_code}"
+grep -q 'requires running install.sh from a file' "$pipe_home/err" \
+  || fail "piped --local missing message"
+[[ ! -e "$pipe_home/.local/share/brain-access/brain-automount.sh" ]] \
+  || fail "piped --local installed a script"
+pass "piped --local refuses"
+
 local_home="$(mktemp -d)"
 env -i HOME="$local_home" PATH="/usr/bin:/bin" bash "$INSTALL" --local >"$local_home/out" 2>"$local_home/err"
 local_installed="$local_home/.local/share/brain-access/brain-automount.sh"

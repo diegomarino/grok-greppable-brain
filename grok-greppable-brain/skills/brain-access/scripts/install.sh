@@ -46,7 +46,7 @@ mkdir -p "$DST_DIR"
 tmp="$(mktemp "${DST_DIR}/.brain-automount.XXXXXX")"
 
 if [[ "$use_local" -eq 1 ]]; then
-  script_path="${BASH_SOURCE[0]}"
+  script_path="${BASH_SOURCE[0]:-}"
   if [[ -z "$script_path" || ! -f "$script_path" ]]; then
     printf 'brain-access install: --local requires running install.sh from a file\n' >&2
     exit 1
