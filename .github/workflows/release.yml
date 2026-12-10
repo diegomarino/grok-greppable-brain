@@ -10,6 +10,7 @@ on:
     paths:
       - "grok-greppable-brain/skills/brain-access/scripts/**"
       - ".github/workflows/release.yml"
+      - "tests/**"
   workflow_dispatch:
 
 permissions:

@@ -665,20 +665,18 @@ fi
 lock_work="$(mktemp -d)"
 lock_state="$lock_work/state"
 mkdir -p "$lock_state"
-lock_bin="$lock_work/tigrisfs"
-cp /bin/sleep "$lock_bin"
-chmod 755 "$lock_bin"
-bash -c 'exec 9>"$1"; flock 9; exec "$2" 400' bash "$lock_state/lock" "$lock_bin" &
+# exec the real sleep binary. A renamed copy breaks coreutils multi-call builds.
+bash -c 'exec 9>"$1"; flock 9; exec sleep 400' bash "$lock_state/lock" &
 lock_holder=$!
 track "$lock_holder"
 seen=""
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
   seen="$(ps -p "$lock_holder" -o comm= 2>/dev/null || true)"
   seen="${seen// /}"
-  [[ "$seen" == "tigrisfs" ]] && break
+  [[ "$seen" == "sleep" ]] && break
   sleep 0.1
 done
-[[ "$seen" == "tigrisfs" ]] || fail "lock holder did not become tigrisfs"
+[[ "$seen" == "sleep" ]] || fail "lock holder did not become sleep (comm=${seen})"
 lock_stub="$(mktemp -d)"
 write_curl_stub "$lock_stub/curl"
 printf '1\n' > "$lock_stub/curl.log"
@@ -699,7 +697,7 @@ env -i \
 lock_code=$?
 set -e
 [[ "$lock_code" -eq 6 ]] || fail "held lock exited ${lock_code}"
-grep -q "held by: ${lock_holder} (tigrisfs)" "$lock_work/err" || fail "exit 6 did not name the holder"
+grep -q "held by: ${lock_holder} (sleep)" "$lock_work/err" || fail "exit 6 did not name the holder"
 assert_no_secrets "$lock_work/err"
 assert_no_secrets "$lock_work/out"
 pass "exit 6 names the lock holder"
