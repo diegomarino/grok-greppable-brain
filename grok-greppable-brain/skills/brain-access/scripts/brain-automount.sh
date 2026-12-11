@@ -551,11 +551,27 @@ load_pending_orphan() {
   clear_pending_orphan
 }
 
-# Copy only files that are missing on the mount. Never overwrite. Never delete the orphan.
 # Existence: [ -e ]. Differed: size mismatch. Do not read file contents.
+note_if_size_differs() {
+  local src="$1" dest="$2" rel="$3"
+  if [[ -f "$src" && -f "$dest" ]]; then
+    if [[ "$(stat -c %s -- "$src")" != "$(stat -c %s -- "$dest")" ]]; then
+      differed=$((differed + 1))
+      differed_list+=("$rel")
+    fi
+  else
+    differed=$((differed + 1))
+    differed_list+=("$rel")
+  fi
+}
+
+# Copy only files that are missing on the mount. Never overwrite. Never delete the orphan.
+# Publish each new file with same-dir mktemp + mv so a failed copy cannot leave a
+# partial destination that a later run would treat as an existing bucket object.
 reconcile_orphan() {
-  local orphan src rel dest src_sz dest_sz uploaded=0 differed=0 copy_failed=0 failed_rel=""
+  local orphan src rel dest dest_dir tmp uploaded=0 differed=0 copy_failed=0 enum_failed=0 failed_rel=""
   local -a uploaded_list=() differed_list=()
+  local enum=""
 
   load_pending_orphan
   orphan="${ORPHAN_DIR:-}"
@@ -571,41 +587,49 @@ reconcile_orphan() {
 
   write_pending_orphan "$orphan"
 
+  enum="$STATE/orphan-enum-$$"
+  if ! find "$orphan" -type f -print0 > "$enum"; then
+    enum_failed=1
+  fi
   while IFS= read -r -d '' src; do
     rel="${src#"$orphan"/}"
     dest="$MP/$rel"
     if [[ ! -e "$dest" ]]; then
-      if ! mkdir -p -- "$(dirname -- "$dest")"; then
+      dest_dir="$(dirname -- "$dest")"
+      tmp=""
+      if ! mkdir -p -- "$dest_dir"; then
         copy_failed=1
         failed_rel="$rel"
         break
       fi
-      if ! cp -n --preserve=timestamps -- "$src" "$dest"; then
+      tmp="$(mktemp -- "$dest_dir/.brain-orphan-copy.XXXXXX")" || {
+        copy_failed=1
+        failed_rel="$rel"
+        break
+      }
+      if ! cp --preserve=timestamps -- "$src" "$tmp"; then
+        rm -f -- "$tmp"
         copy_failed=1
         failed_rel="$rel"
         break
       fi
-      if [[ ! -e "$dest" ]]; then
+      if [[ -e "$dest" ]]; then
+        rm -f -- "$tmp"
+        note_if_size_differs "$src" "$dest" "$rel"
+      elif ! mv -- "$tmp" "$dest"; then
+        rm -f -- "$tmp"
         copy_failed=1
         failed_rel="$rel"
         break
-      fi
-      uploaded=$((uploaded + 1))
-      uploaded_list+=("$rel")
-    else
-      if [[ -f "$src" && -f "$dest" ]]; then
-        src_sz="$(stat -c %s -- "$src")"
-        dest_sz="$(stat -c %s -- "$dest")"
-        if [[ "$src_sz" != "$dest_sz" ]]; then
-          differed=$((differed + 1))
-          differed_list+=("$rel")
-        fi
       else
-        differed=$((differed + 1))
-        differed_list+=("$rel")
+        uploaded=$((uploaded + 1))
+        uploaded_list+=("$rel")
       fi
+    else
+      note_if_size_differs "$src" "$dest" "$rel"
     fi
-  done < <(find "$orphan" -type f -print0)
+  done < "$enum"
+  rm -f -- "$enum"
 
   note "reconcile from $orphan: uploaded ${uploaded} file(s) that were missing in the bucket"
   if [[ "$uploaded" -gt 0 ]]; then
@@ -621,6 +645,9 @@ reconcile_orphan() {
   fi
   note "orphan kept at $orphan for manual cleanup (never deleted)"
 
+  if [[ "$enum_failed" -ne 0 ]]; then
+    die "$EXIT_OTHER" "failed to enumerate files in $orphan; orphan kept"
+  fi
   if [[ "$copy_failed" -ne 0 ]]; then
     die "$EXIT_OTHER" "reconcile copy failed for ${failed_rel}; orphan kept at $orphan"
   fi

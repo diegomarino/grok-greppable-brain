@@ -705,6 +705,33 @@ PY
 fi
 
 # --- orphan self-heal: fake FUSE via BRAIN_TEST_PROC_MOUNTS and a tigrisfs stub ---
+write_cp_fail_once() {
+  local path="$1"
+  cat > "$path" <<'EOF'
+#!/bin/bash
+set -u
+src=""
+for arg in "$@"; do
+  case "$arg" in
+    --) continue ;;
+    -*) continue ;;
+    *)
+      src="$arg"
+      break
+      ;;
+  esac
+done
+dest="${!#}"
+if [[ -n "${BRAIN_FAIL_COPY_SRC_SUFFIX:-}" && -n "$src" && "$src" == *"${BRAIN_FAIL_COPY_SRC_SUFFIX}" && ! -f "${BRAIN_STUB_DIR}/cp-failed" ]]; then
+  printf 'PARTIAL-ONLY\n' > "$dest"
+  : > "${BRAIN_STUB_DIR}/cp-failed"
+  exit 1
+fi
+exec /usr/bin/cp "$@"
+EOF
+  chmod 755 "$path"
+}
+
 run_orphan_automount() {
   local work="$1"
   env -i \
@@ -717,6 +744,7 @@ run_orphan_automount() {
     BRAIN_STUB_DIR="$work/stub" \
     BRAIN_STUB_BUCKET="$work/bucket" \
     BRAIN_TEST_PROC_MOUNTS="$work/proc-mounts" \
+    BRAIN_FAIL_COPY_SRC_SUFFIX="${BRAIN_FAIL_COPY_SRC_SUFFIX:-}" \
     BRAIN_EXPECT_BUCKET="$FIX_BUCKET" \
     BRAIN_EXPECT_KEY="$FIX_KEY" \
     BRAIN_EXPECT_SECRET="$FIX_SECRET" \
@@ -886,6 +914,66 @@ if [[ "$have_fuse" -eq 1 ]]; then
     track "$(cat "$fwork/stub/tfs.pid")"
   fi
   pass "reconcile copy failure keeps orphan and exits 6"
+
+  # Partial cp must not publish dest; retry can finish the upload.
+  pwork="$(mktemp -d)"
+  setup_orphan_work "$pwork"
+  write_cp_fail_once "$pwork/stub/cp"
+  mkdir -p "$pwork/mnt"
+  printf 'full-local-contents-here\n' > "$pwork/mnt/partial.txt"
+  printf 'bucket\n' > "$pwork/bucket/ok.txt"
+  BRAIN_FAIL_COPY_SRC_SUFFIX="/partial.txt"
+  set +e
+  run_orphan_automount "$pwork"
+  pcode=$?
+  set -e
+  [[ "$pcode" -eq 6 ]] || { cat "$pwork/err" >&2; fail "partial copy exited ${pcode}"; }
+  [[ ! -e "$pwork/mnt/partial.txt" ]] || fail "partial copy published a destination"
+  shopt -s nullglob
+  leftovers=( "$pwork"/mnt/.brain-orphan-copy.* )
+  shopt -u nullglob
+  [[ ${#leftovers[@]} -eq 0 ]] || fail "partial copy left a temp file on the mount"
+  [[ -f "$pwork/state/pending-orphan" ]] || fail "partial copy cleared pending-orphan"
+  set +e
+  run_orphan_automount "$pwork"
+  pcode2=$?
+  set -e
+  unset BRAIN_FAIL_COPY_SRC_SUFFIX
+  [[ "$pcode2" -eq 0 ]] || { cat "$pwork/err" >&2; fail "partial copy retry exited ${pcode2}"; }
+  [[ "$(cat "$pwork/mnt/partial.txt")" == "full-local-contents-here" ]] \
+    || fail "retry did not publish the full orphan file"
+  [[ ! -e "$pwork/state/pending-orphan" ]] || fail "retry left pending-orphan"
+  if [[ -f "$pwork/stub/tfs.pid" ]]; then
+    track "$(cat "$pwork/stub/tfs.pid")"
+  fi
+  pass "partial copy is not published and retry recovers"
+
+  # Unreadable orphan subdirectory: find failure must exit 6 and keep pending.
+  uwork="$(mktemp -d)"
+  setup_orphan_work "$uwork"
+  mkdir -p "$uwork/mnt/visible" "$uwork/mnt/locked/nested"
+  printf 'see-me\n' > "$uwork/mnt/visible/a.txt"
+  printf 'hidden\n' > "$uwork/mnt/locked/nested/b.txt"
+  chmod 000 "$uwork/mnt/locked"
+  printf 'bucket\n' > "$uwork/bucket/ok.txt"
+  set +e
+  run_orphan_automount "$uwork"
+  ucode=$?
+  set -e
+  chmod 755 "$uwork/mnt/locked" 2>/dev/null || true
+  shopt -s nullglob
+  uorphans=( "$uwork"/mnt.orphan-* )
+  shopt -u nullglob
+  if [[ ${#uorphans[@]} -eq 1 ]]; then
+    chmod 755 "${uorphans[0]}/locked" 2>/dev/null || true
+  fi
+  [[ "$ucode" -eq 6 ]] || { cat "$uwork/err" >&2; fail "unreadable orphan dir exited ${ucode}"; }
+  grep -q "failed to enumerate files" "$uwork/err" || fail "unreadable dir missing enumerate message"
+  [[ -f "$uwork/state/pending-orphan" ]] || fail "unreadable dir cleared pending-orphan"
+  if [[ -f "$uwork/stub/tfs.pid" ]]; then
+    track "$(cat "$uwork/stub/tfs.pid")"
+  fi
+  pass "unreadable orphan directory keeps pending and exits 6"
 else
   printf 'note: /dev/fuse unavailable; skipped orphan self-heal checks\n'
 fi
