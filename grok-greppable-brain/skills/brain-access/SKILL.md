@@ -174,7 +174,22 @@ Leave `OP_SERVICE_ACCOUNT_TOKEN` unset. Set `AWS_ACCESS_KEY_ID`,
 | 3 | tigrisfs install failed |
 | 4 | Mount/FUSE failed |
 | 5 | Mounted but read-write check failed |
-| 6 | Lock not acquired within 120s (message lists holding PIDs and names) or mountpoint problem |
+| 6 | Lock not acquired within 120s (message lists holding PIDs and names), mountpoint problem, or orphan reconcile copy failed (orphan is kept) |
+
+## Local leftover directory
+
+If `${BRAIN_MOUNTPOINT:-/workspace/brain}` exists, is **not** a FUSE mount, and
+is not empty, automount does not refuse and does not delete it. It `mv`s the
+directory to a sibling `<mountpoint>.orphan-<YYYYMMDD-HHMMSS>`, recreates an
+empty mountpoint, mounts the bucket, then copies from the orphan **only files
+that do not already exist** in the bucket. Files that exist in both but differ
+in size are left untouched (the bucket is the source of truth) and listed on
+stderr and in the tigrisfs log. The orphan is kept for a human to delete.
+
+Never `rm -rf` the orphan. Review the log lines `uploaded:` and `differed:`
+first. A copy failure exits 6 and keeps the orphan.
+
+A path listed in `/proc/mounts` is never moved aside, even if it is not FUSE.
 
 ## Verify
 

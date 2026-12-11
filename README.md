@@ -39,7 +39,13 @@ Full write-up: [This is how I built a greppable shared brain for Grok bots](http
    sibling checkout and warns when that copy is version `dev`.
 3. `brain-automount.sh` verifies FUSE, loads credentials (1Password or
    environment variables), installs a pinned `tigrisfs` binary, and mounts the
-   bucket at `${BRAIN_MOUNTPOINT:-/workspace/brain}`.
+   bucket at `${BRAIN_MOUNTPOINT:-/workspace/brain}`. If that path exists, is
+   not a FUSE mount, and is not empty (for example a local copy of the bucket
+   left on a replacement computer), it is moved aside to a sibling
+   `<mountpoint>.orphan-<YYYYMMDD-HHMMSS>`, the mount proceeds, and files that
+   are missing from the bucket are copied in (`cp -n` style, timestamps kept).
+   Existing bucket files are never overwritten. The orphan directory is kept
+   for manual cleanup.
 
 Credentials are passed to `tigrisfs` only through environment variables, never
 argv and never files on disk.
@@ -168,7 +174,7 @@ export AWS_REGION=auto                              # optional
 | 3 | tigrisfs download, verify, or install failed |
 | 4 | FUSE device, fusermount, or mount failed |
 | 5 | Mounted but the write/read/delete check failed |
-| 6 | Lock not acquired within 120s (holders are listed when known) or mountpoint could not be prepared |
+| 6 | Lock not acquired within 120s (holders are listed when known), mountpoint could not be prepared, or orphan reconcile copy failed (orphan is kept) |
 
 ## Security design
 
@@ -185,7 +191,8 @@ export AWS_REGION=auto                              # optional
 - Leading and trailing spaces, carriage returns, and newlines are stripped
   from credential fields and `BRAIN_BUCKET` before use.
 - Info logs never print secrets. Do not `rm -rf` the mount without checking
-  `/proc/mounts` first.
+  `/proc/mounts` first. The automount never deletes an orphaned local copy;
+  it only `mv`s it aside and logs which files were uploaded or left untouched.
 
 ## License
 
