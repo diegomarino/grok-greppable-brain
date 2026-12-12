@@ -176,12 +176,14 @@ else
 fi
 printf '%s\n' "$$" > "$dir/tfs.pid"
 bad=""
+mp=""
 if [[ "$#" -lt 2 ]]; then
   bad="${bad} args"
 else
   argv=("$@")
   n=${#argv[@]}
   bucket_arg="${argv[$((n - 2))]}"
+  mp="${argv[$((n - 1))]}"
   if [[ "$bucket_arg" != "${BRAIN_EXPECT_BUCKET:-}" ]]; then
     bad="${bad} bucket-arg"
   fi
@@ -205,6 +207,12 @@ if [[ -z "$bad" ]]; then
   printf '%s\n' trim=ok > "$dir/tfs-result"
 else
   printf '%s\n' "trim=bad${bad}" > "$dir/tfs-result"
+fi
+if [[ -z "$bad" && -n "${BRAIN_TEST_PROC_MOUNTS:-}" && -n "$mp" ]]; then
+  if [[ -n "${BRAIN_STUB_BUCKET:-}" && -d "${BRAIN_STUB_BUCKET}" ]]; then
+    cp -a -- "${BRAIN_STUB_BUCKET}/." "$mp/"
+  fi
+  printf 'tigrisfs %s fuse.tigrisfs rw 0 0\n' "$mp" >> "${BRAIN_TEST_PROC_MOUNTS}"
 fi
 exec sleep 180
 EOF
@@ -289,7 +297,7 @@ if [[ -z "\$out" ]]; then
 fi
 case "\${FAKE_CURL_MODE:-fail}" in
   good)
-    sed 's/^BRAIN_AUTOMOUNT_VERSION="dev"\$/BRAIN_AUTOMOUNT_VERSION="2026.12.10.1"/' "$AUTOMOUNT" > "\$out"
+    sed 's/^BRAIN_AUTOMOUNT_VERSION="dev"\$/BRAIN_AUTOMOUNT_VERSION="2026.12.11.1"/' "$AUTOMOUNT" > "\$out"
     ;;
   dev)
     cp -- "$AUTOMOUNT" "\$out"
@@ -314,8 +322,8 @@ run_install() {
 
 run_install good
 installed="$install_home/.local/share/brain-access/brain-automount.sh"
-[[ "$(bash "$installed" --version)" == "2026.12.10.1" ]] || fail "downloaded version"
-grep -q '2026.12.10.1' "$install_home/out" || fail "install did not print the version"
+[[ "$(bash "$installed" --version)" == "2026.12.11.1" ]] || fail "downloaded version"
+grep -q '2026.12.11.1' "$install_home/out" || fail "install did not print the version"
 assert_no_secrets "$install_home/out"
 assert_no_secrets "$install_home/err"
 sum1="$(sha256sum "$installed" | awk '{print $1}')"
@@ -694,6 +702,280 @@ PY
     track "$(cat "$hook_stub/tfs.pid")"
   fi
   pass "bashrc background hook"
+fi
+
+# --- orphan self-heal: fake FUSE via BRAIN_TEST_PROC_MOUNTS and a tigrisfs stub ---
+write_cp_fail_once() {
+  local path="$1"
+  cat > "$path" <<'EOF'
+#!/bin/bash
+set -u
+src=""
+for arg in "$@"; do
+  case "$arg" in
+    --) continue ;;
+    -*) continue ;;
+    *)
+      src="$arg"
+      break
+      ;;
+  esac
+done
+dest="${!#}"
+if [[ -n "${BRAIN_FAIL_COPY_SRC_SUFFIX:-}" && -n "$src" && "$src" == *"${BRAIN_FAIL_COPY_SRC_SUFFIX}" && ! -f "${BRAIN_STUB_DIR}/cp-failed" ]]; then
+  printf 'PARTIAL-ONLY\n' > "$dest"
+  : > "${BRAIN_STUB_DIR}/cp-failed"
+  exit 1
+fi
+exec /usr/bin/cp "$@"
+EOF
+  chmod 755 "$path"
+}
+
+run_orphan_automount() {
+  local work="$1"
+  env -i \
+    HOME="$work/home" \
+    PATH="$work/stub:/usr/bin:/bin" \
+    BRAIN_QUIET=0 \
+    BRAIN_CACHE_DIR="$work/state" \
+    BRAIN_TOOLS_DIR="$work/tools" \
+    BRAIN_MOUNTPOINT="$work/mnt" \
+    BRAIN_STUB_DIR="$work/stub" \
+    BRAIN_STUB_BUCKET="$work/bucket" \
+    BRAIN_TEST_PROC_MOUNTS="$work/proc-mounts" \
+    BRAIN_FAIL_COPY_SRC_SUFFIX="${BRAIN_FAIL_COPY_SRC_SUFFIX:-}" \
+    BRAIN_EXPECT_BUCKET="$FIX_BUCKET" \
+    BRAIN_EXPECT_KEY="$FIX_KEY" \
+    BRAIN_EXPECT_SECRET="$FIX_SECRET" \
+    BRAIN_EXPECT_ENDPOINT="$FIX_ENDPOINT" \
+    BRAIN_EXPECT_REGION="$FIX_REGION" \
+    AWS_ACCESS_KEY_ID="$FIX_KEY" \
+    AWS_SECRET_ACCESS_KEY="$FIX_SECRET" \
+    AWS_ENDPOINT_URL_S3="$FIX_ENDPOINT" \
+    AWS_REGION="$FIX_REGION" \
+    BRAIN_BUCKET="$FIX_BUCKET" \
+    bash "$AUTOMOUNT" >"$work/out" 2>"$work/err"
+}
+
+setup_orphan_work() {
+  local work="$1"
+  mkdir -p "$work/home" "$work/stub" "$work/tools/bin" "$work/state" "$work/bucket"
+  : > "$work/proc-mounts"
+  : > "$work/stub/curl.log"
+  write_curl_stub "$work/stub/curl"
+  write_op_stub "$work/stub/op"
+  write_tfs_stub "$work/tools/bin/tigrisfs"
+  pin_tfs "$work/tools/bin/tigrisfs"
+}
+
+if [[ "$have_fuse" -eq 1 ]]; then
+  # Non-empty unmounted dir: move aside, mount stub bucket, copy only missing files.
+  owork="$(mktemp -d)"
+  setup_orphan_work "$owork"
+  mkdir -p "$owork/mnt/dir"
+  printf 'bucket-same\n' > "$owork/mnt/shared-same.txt"
+  printf 'local-differs-in-size\n' > "$owork/mnt/shared-diff.txt"
+  printf 'only-on-this-machine\n' > "$owork/mnt/local-only.txt"
+  printf 'nested-local\n' > "$owork/mnt/dir/nested.txt"
+  touch -d '2020-01-02 03:04:05' "$owork/mnt/local-only.txt"
+  mkdir -p "$owork/bucket/dir"
+  printf 'bucket-same\n' > "$owork/bucket/shared-same.txt"
+  printf 'bucket\n' > "$owork/bucket/shared-diff.txt"
+  printf 'from-bucket\n' > "$owork/bucket/bucket-only.txt"
+  set +e
+  run_orphan_automount "$owork"
+  ocode=$?
+  set -e
+  assert_no_secrets "$owork/out"
+  assert_no_secrets "$owork/err"
+  [[ "$ocode" -eq 0 ]] || { cat "$owork/err" >&2; fail "orphan heal exited ${ocode}"; }
+  orphans=( "$owork"/mnt.orphan-* )
+  [[ ${#orphans[@]} -eq 1 && -d "${orphans[0]}" ]] || fail "expected one orphan directory"
+  orphan="${orphans[0]}"
+  grep -q "moved non-empty unmounted directory to ${orphan}" "$owork/err" \
+    || fail "stderr missing orphan move"
+  grep -q "moved non-empty unmounted directory to ${orphan}" "$owork/state/tigrisfs.log" \
+    || fail "log missing orphan move"
+  grep -q 'uploaded: local-only.txt' "$owork/err" || fail "did not list uploaded local-only.txt"
+  grep -q 'uploaded: dir/nested.txt' "$owork/err" || fail "did not list uploaded dir/nested.txt"
+  grep -q 'differed: shared-diff.txt' "$owork/err" || fail "did not list differed shared-diff.txt"
+  if grep -q 'uploaded: shared-same.txt' "$owork/err"; then
+    fail "uploaded a file that already existed in the bucket"
+  fi
+  if grep -q 'uploaded: shared-diff.txt' "$owork/err"; then
+    fail "overwrote or uploaded a differing bucket file"
+  fi
+  [[ "$(cat "$owork/mnt/local-only.txt")" == "only-on-this-machine" ]] \
+    || fail "missing local-only file was not copied"
+  [[ "$(cat "$owork/mnt/dir/nested.txt")" == "nested-local" ]] \
+    || fail "missing nested file was not copied"
+  [[ "$(cat "$owork/mnt/shared-diff.txt")" == "bucket" ]] \
+    || fail "differing file was overwritten"
+  [[ "$(cat "$owork/mnt/shared-same.txt")" == "bucket-same" ]] \
+    || fail "shared-same.txt changed"
+  [[ "$(cat "$owork/mnt/bucket-only.txt")" == "from-bucket" ]] \
+    || fail "bucket-only.txt missing after mount"
+  [[ "$(stat -c %Y "$owork/mnt/local-only.txt")" == "$(stat -c %Y "$orphan/local-only.txt")" ]] \
+    || fail "uploaded file did not keep timestamps"
+  [[ -f "$orphan/local-only.txt" && -f "$orphan/shared-diff.txt" ]] \
+    || fail "orphan was deleted or emptied"
+  [[ ! -e "$owork/state/pending-orphan" ]] || fail "pending-orphan left after success"
+  if [[ -f "$owork/stub/tfs.pid" ]]; then
+    track "$(cat "$owork/stub/tfs.pid")"
+  fi
+  pass "non-empty unmounted dir orphans and reconciles"
+
+  # Already mounted: leave the directory in place, do not start tigrisfs.
+  mwork="$(mktemp -d)"
+  setup_orphan_work "$mwork"
+  mkdir -p "$mwork/mnt"
+  printf 'keep-me\n' > "$mwork/mnt/existing.txt"
+  printf 'tigrisfs %s fuse.tigrisfs rw 0 0\n' "$mwork/mnt" > "$mwork/proc-mounts"
+  set +e
+  run_orphan_automount "$mwork"
+  mcode=$?
+  set -e
+  [[ "$mcode" -eq 0 ]] || { cat "$mwork/err" >&2; fail "mounted dir exited ${mcode}"; }
+  [[ "$(cat "$mwork/mnt/existing.txt")" == "keep-me" ]] || fail "mounted dir contents changed"
+  shopt -s nullglob
+  mounted_orphans=( "$mwork"/mnt.orphan-* )
+  shopt -u nullglob
+  [[ ${#mounted_orphans[@]} -eq 0 ]] || fail "mounted dir was moved aside"
+  [[ ! -f "$mwork/stub/tfs.pid" ]] || fail "already-mounted path started tigrisfs"
+  grep -q "already mounted at $mwork/mnt" "$mwork/err" || fail "missing already-mounted message"
+  pass "mounted dir is left untouched"
+
+  # Empty unmounted dir: normal mount, no orphan.
+  ework="$(mktemp -d)"
+  setup_orphan_work "$ework"
+  mkdir -p "$ework/mnt"
+  printf 'from-bucket\n' > "$ework/bucket/only.txt"
+  set +e
+  run_orphan_automount "$ework"
+  ecode=$?
+  set -e
+  [[ "$ecode" -eq 0 ]] || { cat "$ework/err" >&2; fail "empty dir exited ${ecode}"; }
+  shopt -s nullglob
+  empty_orphans=( "$ework"/mnt.orphan-* )
+  shopt -u nullglob
+  [[ ${#empty_orphans[@]} -eq 0 ]] || fail "empty dir created an orphan"
+  [[ "$(cat "$ework/mnt/only.txt")" == "from-bucket" ]] || fail "empty dir did not receive bucket files"
+  if grep -q 'moved non-empty' "$ework/err"; then
+    fail "empty dir logged an orphan move"
+  fi
+  if [[ -f "$ework/stub/tfs.pid" ]]; then
+    track "$(cat "$ework/stub/tfs.pid")"
+  fi
+  pass "empty dir mounts without an orphan"
+
+  # Non-FUSE mount in the table: do not mv.
+  nwork="$(mktemp -d)"
+  setup_orphan_work "$nwork"
+  mkdir -p "$nwork/mnt"
+  printf 'stay\n' > "$nwork/mnt/stay.txt"
+  printf '/dev/sda1 %s ext4 rw 0 0\n' "$nwork/mnt" > "$nwork/proc-mounts"
+  set +e
+  run_orphan_automount "$nwork"
+  ncode=$?
+  set -e
+  [[ "$ncode" -eq 6 ]] || { cat "$nwork/err" >&2; fail "non-fuse mount exited ${ncode}"; }
+  [[ -f "$nwork/mnt/stay.txt" ]] || fail "non-fuse mount directory was moved"
+  grep -q "refusing to move $nwork/mnt aside" "$nwork/err" \
+    || fail "non-fuse mount missing refusal"
+  shopt -s nullglob
+  norphans=( "$nwork"/mnt.orphan-* )
+  shopt -u nullglob
+  [[ ${#norphans[@]} -eq 0 ]] || fail "non-fuse mount created an orphan"
+  pass "live non-fuse mount is not moved"
+
+  # Reconcile copy failure keeps the orphan and exits 6.
+  fwork="$(mktemp -d)"
+  setup_orphan_work "$fwork"
+  mkdir -p "$fwork/mnt"
+  printf 'secret-local\n' > "$fwork/mnt/unreadable.txt"
+  chmod 000 "$fwork/mnt/unreadable.txt"
+  printf 'bucket\n' > "$fwork/bucket/ok.txt"
+  set +e
+  run_orphan_automount "$fwork"
+  fcode=$?
+  set -e
+  chmod 644 "$fwork"/mnt.orphan-*/unreadable.txt 2>/dev/null || true
+  [[ "$fcode" -eq 6 ]] || { cat "$fwork/err" >&2; fail "copy failure exited ${fcode}"; }
+  shopt -s nullglob
+  forphans=( "$fwork"/mnt.orphan-* )
+  shopt -u nullglob
+  [[ ${#forphans[@]} -eq 1 && -d "${forphans[0]}" ]] || fail "copy failure lost the orphan"
+  [[ -f "${forphans[0]}/unreadable.txt" ]] || fail "copy failure deleted orphan file"
+  grep -q "reconcile copy failed" "$fwork/err" || fail "copy failure missing message"
+  grep -q "orphan kept at ${forphans[0]}" "$fwork/err" || fail "copy failure did not name orphan"
+  [[ -f "$fwork/state/pending-orphan" ]] || fail "copy failure cleared pending-orphan"
+  if [[ -f "$fwork/stub/tfs.pid" ]]; then
+    track "$(cat "$fwork/stub/tfs.pid")"
+  fi
+  pass "reconcile copy failure keeps orphan and exits 6"
+
+  # Partial cp must not publish dest; retry can finish the upload.
+  pwork="$(mktemp -d)"
+  setup_orphan_work "$pwork"
+  write_cp_fail_once "$pwork/stub/cp"
+  mkdir -p "$pwork/mnt"
+  printf 'full-local-contents-here\n' > "$pwork/mnt/partial.txt"
+  printf 'bucket\n' > "$pwork/bucket/ok.txt"
+  BRAIN_FAIL_COPY_SRC_SUFFIX="/partial.txt"
+  set +e
+  run_orphan_automount "$pwork"
+  pcode=$?
+  set -e
+  [[ "$pcode" -eq 6 ]] || { cat "$pwork/err" >&2; fail "partial copy exited ${pcode}"; }
+  [[ ! -e "$pwork/mnt/partial.txt" ]] || fail "partial copy published a destination"
+  shopt -s nullglob
+  leftovers=( "$pwork"/mnt/.brain-orphan-copy.* )
+  shopt -u nullglob
+  [[ ${#leftovers[@]} -eq 0 ]] || fail "partial copy left a temp file on the mount"
+  [[ -f "$pwork/state/pending-orphan" ]] || fail "partial copy cleared pending-orphan"
+  set +e
+  run_orphan_automount "$pwork"
+  pcode2=$?
+  set -e
+  unset BRAIN_FAIL_COPY_SRC_SUFFIX
+  [[ "$pcode2" -eq 0 ]] || { cat "$pwork/err" >&2; fail "partial copy retry exited ${pcode2}"; }
+  [[ "$(cat "$pwork/mnt/partial.txt")" == "full-local-contents-here" ]] \
+    || fail "retry did not publish the full orphan file"
+  [[ ! -e "$pwork/state/pending-orphan" ]] || fail "retry left pending-orphan"
+  if [[ -f "$pwork/stub/tfs.pid" ]]; then
+    track "$(cat "$pwork/stub/tfs.pid")"
+  fi
+  pass "partial copy is not published and retry recovers"
+
+  # Unreadable orphan subdirectory: find failure must exit 6 and keep pending.
+  uwork="$(mktemp -d)"
+  setup_orphan_work "$uwork"
+  mkdir -p "$uwork/mnt/visible" "$uwork/mnt/locked/nested"
+  printf 'see-me\n' > "$uwork/mnt/visible/a.txt"
+  printf 'hidden\n' > "$uwork/mnt/locked/nested/b.txt"
+  chmod 000 "$uwork/mnt/locked"
+  printf 'bucket\n' > "$uwork/bucket/ok.txt"
+  set +e
+  run_orphan_automount "$uwork"
+  ucode=$?
+  set -e
+  chmod 755 "$uwork/mnt/locked" 2>/dev/null || true
+  shopt -s nullglob
+  uorphans=( "$uwork"/mnt.orphan-* )
+  shopt -u nullglob
+  if [[ ${#uorphans[@]} -eq 1 ]]; then
+    chmod 755 "${uorphans[0]}/locked" 2>/dev/null || true
+  fi
+  [[ "$ucode" -eq 6 ]] || { cat "$uwork/err" >&2; fail "unreadable orphan dir exited ${ucode}"; }
+  grep -q "failed to enumerate files" "$uwork/err" || fail "unreadable dir missing enumerate message"
+  [[ -f "$uwork/state/pending-orphan" ]] || fail "unreadable dir cleared pending-orphan"
+  if [[ -f "$uwork/stub/tfs.pid" ]]; then
+    track "$(cat "$uwork/stub/tfs.pid")"
+  fi
+  pass "unreadable orphan directory keeps pending and exits 6"
+else
+  printf 'note: /dev/fuse unavailable; skipped orphan self-heal checks\n'
 fi
 
 # Exit 6 names the process that still holds the lock. This waits out flock -w 120.
