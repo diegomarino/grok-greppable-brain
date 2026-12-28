@@ -66,18 +66,19 @@ err() {
 }
 
 # Always print to stderr and append to the tigrisfs log (not silenced by BRAIN_QUIET).
+# The ~/.bashrc hook redirects stdout/stderr, so the log is the durable record.
 note() {
   err "$*"
   if [[ -n "${STATE:-}" ]]; then
     mkdir -p "$STATE" 2>/dev/null || true
-    printf 'brain-automount: %s\n' "$*" >> "$STATE/tigrisfs.log" 2>/dev/null || true
+    printf 'brain-automount: %s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf '?')" "$*" >> "$STATE/tigrisfs.log" 2>/dev/null || true
   fi
 }
 
 die() {
   local code="$1"
   shift
-  err "$*"
+  note "$*"
   exit "$code"
 }
 

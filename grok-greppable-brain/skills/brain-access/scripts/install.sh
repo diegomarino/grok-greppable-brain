@@ -98,9 +98,13 @@ bashrc_block() {
   cat <<'EOF'
 # >>> brain-access >>>
 # Remount ${BRAIN_MOUNTPOINT:-/workspace/brain} (TigrisFS) before any
-# non-interactive return guard. This block runs only in interactive shells
-# (bash -ic / login). Agents using non-interactive bash -c should run
-# ~/.local/share/brain-access/brain-automount.sh explicitly if needed.
+# non-interactive return guard. This block runs in interactive shells
+# (bash -ic / login), including the exec-daemon startup shell, which
+# typically has no scoped secrets. OP_SERVICE_ACCOUNT_TOKEN and AWS_* are
+# injected on later non-interactive bash -c commands, which do not read
+# ~/.bashrc. Agents must run
+# ~/.local/share/brain-access/brain-automount.sh explicitly when
+# /workspace/brain is not mounted.
 # /proc/mounts alone is not enough: a dead FUSE entry still lists while ls fails.
 _ba_mp="${BRAIN_MOUNTPOINT:-/workspace/brain}"
 _ba_ok=0

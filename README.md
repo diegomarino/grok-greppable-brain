@@ -31,7 +31,9 @@ Full write-up: [This is how I built a greppable shared brain for Grok bots](http
 ## How it works
 
 1. The `brain-access` skill tells the agent to check `/proc/mounts` and
-   `ls /workspace/brain` before using the directory.
+   `ls /workspace/brain` before using the directory, and to run
+   `~/.local/share/brain-access/brain-automount.sh` when `/workspace/brain`
+   is not mounted.
 2. `install.sh` installs `brain-automount.sh` under
    `~/.local/share/brain-access/` and prepends an idempotent block to
    `~/.bashrc` so later **interactive** shells remount quietly. By default it
@@ -50,9 +52,14 @@ Full write-up: [This is how I built a greppable shared brain for Grok bots](http
 Credentials are passed to `tigrisfs` only through environment variables, never
 argv and never files on disk.
 
-`~/.bashrc` runs in interactive shells (`bash -ic`), not in non-interactive
-`bash -c`. Agents should still run `~/.local/share/brain-access/brain-automount.sh`
-explicitly at the start of a turn if the mount may be missing.
+`~/.bashrc` runs in interactive shells (`bash -ic` / login), including the
+exec-daemon startup shell. Scoped secrets such as `OP_SERVICE_ACCOUNT_TOKEN`
+are injected on later non-interactive `bash -c` commands, which do not read
+`~/.bashrc`. The startup hook therefore often runs without credentials; its
+stdout and stderr are discarded. Agents must run
+`~/.local/share/brain-access/brain-automount.sh` explicitly whenever
+`/workspace/brain` is missing from `/proc/mounts`. Failure reasons are
+appended to `${BRAIN_CACHE_DIR:-$HOME/.cache/brain-automount}/tigrisfs.log`.
 
 Hosted Cursor Cloud Agents load **account and team plugins**. They do not load
 `~/.cursor/plugins/local`.
