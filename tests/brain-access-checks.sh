@@ -278,6 +278,50 @@ assert_no_secrets "$empty_home/err"
 assert_lock_free "$empty_state/lock"
 pass "empty bucket after trim exits 2"
 
+# --- die() records the reason in tigrisfs.log even when stderr is discarded ---
+die_home="$(mktemp -d)"
+die_state="$(mktemp -d)"
+set +e
+env -i \
+  HOME="$die_home" \
+  PATH="/usr/bin:/bin" \
+  BRAIN_QUIET=1 \
+  BRAIN_CACHE_DIR="$die_state" \
+  BRAIN_TOOLS_DIR="$die_home/tools" \
+  BRAIN_MOUNTPOINT="$die_home/mnt" \
+  bash "$AUTOMOUNT" >/dev/null 2>&1
+die_code=$?
+set -e
+[[ "$die_code" -eq 2 ]] || fail "no credentials exited ${die_code}"
+[[ -f "$die_state/tigrisfs.log" ]] || fail "die() did not create tigrisfs.log"
+grep -q "brain-automount version" "$die_state/tigrisfs.log" \
+  || fail "log missing version line"
+grep -q "no credentials" "$die_state/tigrisfs.log" \
+  || fail "die() did not log the failure reason"
+grep -E -q 'brain-automount: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z no credentials' \
+  "$die_state/tigrisfs.log" || fail "die() log line was not timestamped"
+assert_no_secrets "$die_state/tigrisfs.log"
+assert_lock_free "$die_state/lock"
+pass "die() logs timestamped reason to tigrisfs.log"
+
+# Unwritable STATE: die() must still exit with its code (logging is best-effort).
+nowrite_home="$(mktemp -d)"
+nowrite_state="$(mktemp -d)/not-a-dir"
+: > "$nowrite_state"
+set +e
+env -i \
+  HOME="$nowrite_home" \
+  PATH="/usr/bin:/bin" \
+  BRAIN_QUIET=1 \
+  BRAIN_CACHE_DIR="$nowrite_state" \
+  BRAIN_TOOLS_DIR="$nowrite_home/tools" \
+  BRAIN_MOUNTPOINT="$nowrite_home/mnt" \
+  bash "$AUTOMOUNT" >/dev/null 2>&1
+nowrite_code=$?
+set -e
+[[ "$nowrite_code" -eq 6 ]] || fail "unwritable STATE exited ${nowrite_code}"
+pass "die() exits cleanly when STATE is not writable"
+
 # --- install.sh: release download, refuse dev, --local, atomic replace ---
 install_home="$(mktemp -d)"
 install_stub="$(mktemp -d)"

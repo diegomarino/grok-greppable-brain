@@ -21,8 +21,21 @@ awk '$2=="/workspace/brain" && $3 ~ /^fuse/' /proc/mounts
 ls /workspace/brain
 ```
 
-If the awk line is empty, or `ls` fails (including "Transport endpoint is not
-connected"), the mount is missing or dead. Mount it before any read or write.
+If `/workspace/brain` is missing from `/proc/mounts`, or `ls` fails (including
+"Transport endpoint is not connected"), run the installed automounter before
+any read or write:
+
+```bash
+BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
+```
+
+Do not skip that command because a `~/.bashrc` hook exists. The hook runs in
+the exec-daemon's interactive startup shell (`bash -O extglob -ilc` / `bash
+-ic`), which does not receive scoped secrets. `OP_SERVICE_ACCOUNT_TOKEN` and
+`AWS_*` / `TIGRIS_*` are injected on later non-interactive `bash -c` commands,
+which do not read `~/.bashrc`. If the hook ran without credentials, the
+failure is in `${BRAIN_CACHE_DIR:-$HOME/.cache/brain-automount}/tigrisfs.log`
+(stderr was discarded).
 
 ## Install and mount
 
@@ -40,9 +53,11 @@ A download whose version is `dev`, or whose `--version` fails, is not
 installed. The existing automounter and `~/.bashrc` hook are left unchanged.
 
 The command is idempotent. It refreshes the `# >>> brain-access >>>` block at
-the **top** of `~/.bashrc`. That hook runs only in interactive shells
-(`bash -ic`), not in non-interactive `bash -c`. If this turn used a
-non-interactive shell, mount explicitly:
+the **top** of `~/.bashrc`. That hook runs in interactive shells (`bash -ic`
+/ login), including the exec-daemon startup shell, which typically has no
+scoped secrets. Non-interactive `bash -c` does not read `~/.bashrc` but does
+get those secrets. Always mount explicitly when `/workspace/brain` is not in
+`/proc/mounts`:
 
 ```bash
 BRAIN_QUIET=0 ~/.local/share/brain-access/brain-automount.sh
